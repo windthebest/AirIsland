@@ -148,6 +148,7 @@ struct IslandBounceButtonStyle: ButtonStyle {
 
 struct IslandView: View {
     @ObservedObject var vm: IslandViewModel
+    var onOpenPositionSize: (() -> Void)? = nil
 
     private var topShoulder: CGFloat {
         switch vm.mode {
@@ -169,12 +170,17 @@ struct IslandView: View {
     }
 
     private var islandShape: NotchIslandShape {
-        NotchIslandShape(topShoulderRadius: topShoulder, bottomCornerRadius: bottomCorner)
+        NotchIslandShape(
+            topShoulderRadius: topShoulder,
+            bottomCornerRadius: bottomCorner,
+            detached: vm.isFloatingDetached
+        )
     }
 
     private var keyLineOpacity: Double {
+        if vm.isRepositionMode { return 0.35 }
         switch vm.mode {
-        case .idle: return vm.isHovering ? 0.14 : 0.0
+        case .idle: return (vm.isHovering || vm.isFloatingDetached) ? 0.16 : 0.0
         case .compact: return vm.isHovering ? 0.20 : 0.12
         case .alert: return 0.16
         case .expanded: return 0.20
@@ -218,20 +224,22 @@ struct IslandView: View {
                             }
                         }
                     )
-                    // Apple CenterHUD 0.5pt Retina Specular KeyLine (0% at top bezel -> crisp rim along bottom)
+                    // Apple CenterHUD 0.5pt Retina Specular KeyLine (0% at top bezel -> crisp rim along bottom; full rim when floating)
                     .overlay(
                         islandShape
                             .stroke(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: Color.white.opacity(0.0), location: 0.0),
-                                        .init(color: Color.white.opacity(keyLineOpacity * 0.40), location: 0.28),
-                                        .init(color: Color.white.opacity(keyLineOpacity), location: 1.0)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 0.5
+                                vm.isRepositionMode
+                                    ? LinearGradient(colors: [.cyan.opacity(0.85), .cyan.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+                                    : LinearGradient(
+                                        stops: [
+                                            .init(color: Color.white.opacity(vm.isFloatingDetached ? keyLineOpacity * 0.7 : 0.0), location: 0.0),
+                                            .init(color: Color.white.opacity(keyLineOpacity * 0.45), location: 0.28),
+                                            .init(color: Color.white.opacity(keyLineOpacity), location: 1.0)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                lineWidth: vm.isRepositionMode ? 1.5 : 0.5
                             )
                             .allowsHitTesting(false)
                     )
@@ -280,11 +288,13 @@ struct IslandView: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
+                        guard !vm.isRepositionMode else { return }
                         if vm.mode != .expanded && !vm.isPressed {
                             withAnimation(CenterHUDSpring.hover) { vm.isPressed = true }
                         }
                     }
                     .onEnded { _ in
+                        guard !vm.isRepositionMode else { return }
                         if vm.isPressed {
                             withAnimation(CenterHUDSpring.hover) { vm.isPressed = false }
                         }
@@ -311,6 +321,9 @@ struct IslandView: View {
                 }
                 Button("Open Shelf") { vm.expand(kind: .shelf, pin: true) }
                 Divider()
+                Button("Position & Size…") { onOpenPositionSize?() }
+                Button("Reset to Default") { vm.resetPositionAndSize() }
+                Divider()
                 Toggle("Auto-Expand on Hover", isOn: $vm.hoverToExpand)
                 Toggle("Volume Indicator", isOn: $vm.showVolumeHUD)
                 Toggle("Haptic Feedback", isOn: $vm.enableHaptics)
@@ -323,6 +336,7 @@ struct IslandView: View {
             .animation(CenterHUDSpring.hover, value: vm.isHovering)
             .animation(CenterHUDSpring.expand, value: vm.showsMitosisAdjunct)
         }
+        .scaleEffect(vm.islandScale, anchor: .top)
         .frame(width: vm.canvasSize.width, height: vm.canvasSize.height, alignment: .top)
     }
 
