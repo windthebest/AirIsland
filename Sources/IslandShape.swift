@@ -8,6 +8,7 @@ import SwiftUI
 struct NotchIslandShape: Shape {
     var topShoulderRadius: CGFloat
     var bottomCornerRadius: CGFloat
+    var detached: Bool = false
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(topShoulderRadius, bottomCornerRadius) }
@@ -18,6 +19,11 @@ struct NotchIslandShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        if detached {
+            let r = min(bottomCornerRadius, rect.height * 0.5, rect.width * 0.48)
+            return Path(roundedRect: rect, cornerRadius: r, style: .continuous)
+        }
+
         let w = rect.width
         let h = rect.height
         let tr = min(topShoulderRadius, h * 0.36, w * 0.08)
