@@ -59,6 +59,10 @@ final class MediaMonitor: ObservableObject {
     private var primaryAppTrack: NowPlayingTrack?
     private var youtubeTrack: NowPlayingTrack?
     private var lastActiveSource: SourceKind = .primaryApp
+    private var lastDedicatedAppActivityDate: Date = .distantPast
+    private var lastTransportCommandDate: Date = .distantPast
+    private var spotifySyncWork: DispatchWorkItem?
+    private var spotifyAutomationDenied = false
 
     private enum SourceKind {
         case primaryApp
@@ -163,9 +167,18 @@ final class MediaMonitor: ObservableObject {
     // MARK: - YouTube Browser Integration
 
     private func startYouTubeMonitor() {
+        let isPlayingNow = primaryAppTrack?.isPlaying == true
+        // Treat Spotify/Music as recently active for 3.5s after any notification or skip command
+        // so brief pause/buffer transitions during rapid double-skips never trigger YouTube takeover!
         youtubeMonitor.isDedicatedMusicAppPlaying = { [weak self] in
-            self?.primaryAppTrack?.isPlaying == true
+            guard let self else { return false }
+            if self.primaryAppTrack?.isPlaying == true { return true }
+            let now = Date()
+            if now.timeIntervalSince(self.lastDedicatedAppActivityDate) < 3.5 { return true }
+            if now.timeIntervalSince(self.lastTransportCommandDate) < 3.5 && self.lastActiveSource == .primaryApp { return true }
+            return false
         }
+        _ = isPlayingNow
         youtubeMonitor.onUpdate = { [weak self] state in
             self?.handleYouTubeUpdate(state)
         }
@@ -195,6 +208,8 @@ final class MediaMonitor: ObservableObject {
 
         let cachedImg = artworkCache.object(forKey: key as NSString)
         let prev = youtubeTrack
+        let wasYTPlaying = prev?.isPlaying == true
+        let changedYTVideo = prev?.trackID != key
         let resolvedArtwork = cachedImg ?? (prev?.trackID == key ? prev?.artwork : nil)
 
         youtubeTrack = NowPlayingTrack(
@@ -211,7 +226,12 @@ final class MediaMonitor: ObservableObject {
             artwork: resolvedArtwork
         )
 
-        if state.isPlaying {
+        // Only promote YouTube to active source when it genuinely starts playing or switches video
+        // (and not while Spotify/Music is in a skip/buffer transition)
+        let dedicatedBusy = (primaryAppTrack?.isPlaying == true) ||
+            (Date().timeIntervalSince(lastDedicatedAppActivityDate) < 3.5) ||
+            (Date().timeIntervalSince(lastTransportCommandDate) < 3.5 && lastActiveSource == .primaryApp)
+        if state.isPlaying && !dedicatedBusy && (!wasYTPlaying || changedYTVideo || primaryAppTrack == nil) {
             lastActiveSource = .youtube
         }
         publishBestTrack()
@@ -338,18 +358,40 @@ final class MediaMonitor: ObservableObject {
 
     private func handleDistributedPlayerInfo(_ info: [AnyHashable: Any]?, appName: String, bundleID: String) {
         guard let info else { return }
+        lastDedicatedAppActivityDate = Date()
+
         let state = (info["Player State"] as? String ?? "").lowercased()
         if state == "stopped" {
+            // Ignore transient "stopped" blips during rapid double-skipping
+            if Date().timeIntervalSince(lastTransportCommandDate) < 2.0 {
+                return
+            }
             primaryAppTrack?.isPlaying = false
             publishBestTrack()
             return
         }
 
-        let title = info["Name"] as? String ?? ""
-        let artist = info["Artist"] as? String ?? ""
-        let album = info["Album"] as? String ?? ""
-        let trackID = info["Track ID"] as? String ?? ""
+        let rawTitle = (info["Name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawArtist = (info["Artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawAlbum = (info["Album"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTrackID = (info["Track ID"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let isPlaying = (state == "playing")
+
+        // Never overwrite valid track metadata with empty buffering payloads during rapid skips
+        if rawTitle.isEmpty && rawArtist.isEmpty {
+            if var cur = primaryAppTrack {
+                cur.isPlaying = isPlaying
+                primaryAppTrack = cur
+                if isPlaying { lastActiveSource = .primaryApp }
+                publishBestTrack()
+            }
+            return
+        }
+
+        let title = rawTitle
+        let artist = rawArtist
+        let album = rawAlbum
+        let trackID = rawTrackID
 
         var duration: Double = 0
         if let totalMs = info["Total Time"] as? NSNumber {
@@ -384,7 +426,7 @@ final class MediaMonitor: ObservableObject {
             artwork: resolvedArtwork
         )
 
-        if isPlaying {
+        if isPlaying || Date().timeIntervalSince(lastTransportCommandDate) < 3.0 {
             lastActiveSource = .primaryApp
         }
         publishBestTrack()
@@ -618,6 +660,7 @@ final class MediaMonitor: ObservableObject {
     }
 
     func togglePlayPause() {
+        lastTransportCommandDate = Date()
         if let fn = sendCommandFn {
             _ = fn(kMRTogglePlayPause, nil)
         }
@@ -630,14 +673,85 @@ final class MediaMonitor: ObservableObject {
     }
 
     func nextTrack() {
+        lastTransportCommandDate = Date()
+        if lastActiveSource == .primaryApp {
+            lastDedicatedAppActivityDate = Date()
+        }
         if let fn = sendCommandFn {
             _ = fn(kMRNextTrack, nil)
         }
+        scheduleSpotifyResyncIfNeeded()
     }
 
     func previousTrack() {
+        lastTransportCommandDate = Date()
+        if lastActiveSource == .primaryApp {
+            lastDedicatedAppActivityDate = Date()
+        }
         if let fn = sendCommandFn {
             _ = fn(kMRPreviousTrack, nil)
+        }
+        scheduleSpotifyResyncIfNeeded()
+    }
+
+    /// Re-verifies the exact current track from Spotify 0.7s after rapid skips so dropped/out-of-order
+    /// distributed notifications never leave the island showing the previous song.
+    private func scheduleSpotifyResyncIfNeeded() {
+        guard track.sourceBundleID == "com.spotify.client", !spotifyAutomationDenied else { return }
+        spotifySyncWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.fetchSpotifyGroundTruth()
+        }
+        spotifySyncWork = work
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.7, execute: work)
+    }
+
+    private func fetchSpotifyGroundTruth() {
+        let script = """
+        tell application "Spotify"
+            if player state is stopped then return ""
+            set st to (player state as string)
+            set nm to name of current track
+            set ar to artist of current track
+            set al to album of current track
+            set tid to id of current track
+            set dur to duration of current track
+            set pos to player position
+            set art to artwork url of current track
+            return st & "|||" & nm & "|||" & ar & "|||" & al & "|||" & tid & "|||" & dur & "|||" & pos & "|||" & art
+        end tell
+        """
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do { try proc.run() } catch { return }
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            if err.contains("-1743") { spotifyAutomationDenied = true }
+            return
+        }
+        guard let raw = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return }
+        let f = raw.components(separatedBy: "|||")
+        guard f.count >= 7 else { return }
+        let info: [AnyHashable: Any] = [
+            "Player State": f[0],
+            "Name": f[1],
+            "Artist": f[2],
+            "Album": f[3],
+            "Track ID": f[4],
+            "Duration": NSNumber(value: Double(f[5]) ?? 0),
+            "Playback Position": NSNumber(value: Double(f[6]) ?? 0),
+            "Artwork URL": f.count > 7 ? f[7] : ""
+        ]
+        DispatchQueue.main.async { [weak self] in
+            self?.handleDistributedPlayerInfo(info, appName: "Spotify", bundleID: "com.spotify.client")
         }
     }
 
