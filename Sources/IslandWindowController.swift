@@ -76,6 +76,7 @@ final class IslandWindowController: NSObject {
     private var globalClickMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var launchAtLoginMenuItem: NSMenuItem?
+    private var hoverToOpenMenuItem: NSMenuItem?
     private var cancellables = Set<AnyCancellable>()
 
     private static let launchAgentLabel = "local.airisland.app"
@@ -164,6 +165,14 @@ final class IslandWindowController: NSObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _, _ in
                 self?.syncMousePassthrough()
+            }
+            .store(in: &cancellables)
+
+        // Keep menu bar checkmark in sync if toggled via right-click context menu
+        viewModel.$hoverToExpand
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                self?.hoverToOpenMenuItem?.state = enabled ? .on : .off
             }
             .store(in: &cancellables)
     }
@@ -276,6 +285,11 @@ final class IslandWindowController: NSObject {
         menu.addItem(NSMenuItem(title: "Preview Charging Pill", action: #selector(menuPreviewCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Preview Audio Output Pill", action: #selector(menuPreviewAudio), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
+        let hoverItem = NSMenuItem(title: "Hover to Open Island", action: #selector(menuToggleHoverToOpen), keyEquivalent: "")
+        hoverItem.state = viewModel.hoverToExpand ? .on : .off
+        menu.addItem(hoverItem)
+        self.hoverToOpenMenuItem = hoverItem
+
         let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(menuToggleLaunchAtLogin), keyEquivalent: "")
         loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
         menu.addItem(loginItem)
@@ -312,6 +326,11 @@ final class IslandWindowController: NSObject {
             try? FileManager.default.removeItem(at: url)
         }
         launchAtLoginMenuItem?.state = isLaunchAtLoginEnabled() ? .on : .off
+    }
+
+    @objc private func menuToggleHoverToOpen() {
+        viewModel.hoverToExpand.toggle()
+        hoverToOpenMenuItem?.state = viewModel.hoverToExpand ? .on : .off
     }
 
     @objc private func menuToggleLaunchAtLogin() {
