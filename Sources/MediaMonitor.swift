@@ -8,6 +8,8 @@ struct NowPlayingTrack: Equatable {
     var album: String
     var appName: String
     var trackID: String
+    var sourceBundleID: String
+    var isVideo: Bool
     var isPlaying: Bool
     var duration: Double
     var elapsed: Double
@@ -25,14 +27,19 @@ struct NowPlayingTrack: Equatable {
         lhs.album == rhs.album &&
         lhs.appName == rhs.appName &&
         lhs.trackID == rhs.trackID &&
+        lhs.sourceBundleID == rhs.sourceBundleID &&
+        lhs.isVideo == rhs.isVideo &&
         lhs.isPlaying == rhs.isPlaying &&
         Int(lhs.duration) == Int(rhs.duration) &&
         lhs.artwork === rhs.artwork
     }
 }
 
-/// Bridges Apple Music & Spotify DistributedNotifications plus MediaRemote universal media commands,
-/// with automatic album-cover resolution via Spotify oEmbed and iTunes Search API fallback.
+/// Bridges Apple Music, Spotify, YouTube (Safari/Chrome/Arc/Brave/Edge/etc.), and MediaRemote
+/// universal media commands, with automatic cover/thumbnail resolution via:
+/// - Spotify oEmbed
+/// - YouTube oEmbed + 16:9 `i.ytimg.com` thumbnails
+/// - iTunes Search API fallback
 final class MediaMonitor: ObservableObject {
     @Published var track = NowPlayingTrack(
         title: "",
@@ -40,11 +47,23 @@ final class MediaMonitor: ObservableObject {
         album: "",
         appName: "",
         trackID: "",
+        sourceBundleID: "",
+        isVideo: false,
         isPlaying: false,
         duration: 0,
         elapsed: 0,
         artwork: nil
     )
+
+    // Independent source slots so Spotify/Music and YouTube arbitrate cleanly
+    private var primaryAppTrack: NowPlayingTrack?
+    private var youtubeTrack: NowPlayingTrack?
+    private var lastActiveSource: SourceKind = .primaryApp
+
+    private enum SourceKind {
+        case primaryApp
+        case youtube
+    }
 
     // MediaRemote dynamic function pointers (universal Play/Pause/Next/Prev)
     private var mrHandle: UnsafeMutableRawPointer?
@@ -56,18 +75,19 @@ final class MediaMonitor: ObservableObject {
     private var getNowPlayingFn: MRGetNowPlayingInfoFunc?
     private var registerNotifFn: MRRegisterNotifFunc?
 
-    // MRCommand constants
     private let kMRTogglePlayPause: UInt32 = 2
     private let kMRNextTrack: UInt32 = 4
     private let kMRPreviousTrack: UInt32 = 5
 
     private var observers: [NSObjectProtocol] = []
     private var mrPollTimer: Timer?
+    private let youtubeMonitor = YouTubeMonitor()
 
-    // Artwork cache & in-flight deduplication
+    // Artwork & YouTube metadata caches
     private let artworkCache = NSCache<NSString, NSImage>()
-    private var inFlightKeys = Set<String>()
-    private var activeTrackKey: String = ""
+    private var ytMetaCache: [String: (title: String, author: String)] = [:]
+    private var inFlightArtworkKeys = Set<String>()
+    private var inFlightYTMetaIDs = Set<String>()
 
     private lazy var urlSession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -77,12 +97,12 @@ final class MediaMonitor: ObservableObject {
     }()
 
     init() {
-        artworkCache.countLimit = 80
+        artworkCache.countLimit = 100
         loadMediaRemote()
         registerDistributedNotifications()
+        startYouTubeMonitor()
         fetchMediaRemoteInfo()
 
-        // Smooth elapsed-time ticker & periodic MediaRemote sync
         mrPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.track.isPlaying && self.track.duration > 0 {
@@ -94,6 +114,7 @@ final class MediaMonitor: ObservableObject {
 
     deinit {
         mrPollTimer?.invalidate()
+        youtubeMonitor.stop()
         for obs in observers {
             DistributedNotificationCenter.default().removeObserver(obs)
         }
@@ -101,6 +122,170 @@ final class MediaMonitor: ObservableObject {
             dlclose(h)
         }
     }
+
+    // MARK: - Source Arbitration
+
+    private func publishBestTrack() {
+        let chosen: NowPlayingTrack?
+        let ytPlaying = youtubeTrack?.isPlaying == true
+        let appPlaying = primaryAppTrack?.isPlaying == true
+
+        if appPlaying && !ytPlaying {
+            chosen = primaryAppTrack
+        } else if ytPlaying && !appPlaying {
+            chosen = youtubeTrack
+        } else if appPlaying && ytPlaying {
+            chosen = (lastActiveSource == .youtube) ? youtubeTrack : primaryAppTrack
+        } else {
+            chosen = (lastActiveSource == .youtube) ? (youtubeTrack ?? primaryAppTrack) : (primaryAppTrack ?? youtubeTrack)
+        }
+
+        if let chosen {
+            if chosen != track || abs(chosen.elapsed - track.elapsed) >= 1.5 {
+                track = chosen
+            }
+        } else if !track.isEmpty {
+            track = NowPlayingTrack(
+                title: "",
+                artist: "",
+                album: "",
+                appName: "",
+                trackID: "",
+                sourceBundleID: "",
+                isVideo: false,
+                isPlaying: false,
+                duration: 0,
+                elapsed: 0,
+                artwork: nil
+            )
+        }
+    }
+
+    // MARK: - YouTube Browser Integration
+
+    private func startYouTubeMonitor() {
+        youtubeMonitor.onUpdate = { [weak self] state in
+            self?.handleYouTubeUpdate(state)
+        }
+        youtubeMonitor.start()
+    }
+
+    private func handleYouTubeUpdate(_ state: YouTubePlaybackState?) {
+        guard let state else {
+            if youtubeTrack != nil {
+                youtubeTrack = nil
+                publishBestTrack()
+            }
+            return
+        }
+
+        let key = "yt:\(state.videoID)"
+        let cachedMeta = ytMetaCache[state.videoID]
+        let displayTitle = cachedMeta?.title ?? state.title
+        let displayChannel: String
+        if !state.channel.isEmpty {
+            displayChannel = state.channel
+        } else if let author = cachedMeta?.author, !author.isEmpty {
+            displayChannel = author
+        } else {
+            displayChannel = state.isMusic ? "YouTube Music" : "YouTube · \(state.browserName)"
+        }
+
+        let cachedImg = artworkCache.object(forKey: key as NSString)
+        let prev = youtubeTrack
+        let resolvedArtwork = cachedImg ?? (prev?.trackID == key ? prev?.artwork : nil)
+
+        youtubeTrack = NowPlayingTrack(
+            title: displayTitle,
+            artist: displayChannel,
+            album: state.browserName,
+            appName: state.isMusic ? "YouTube Music" : "YouTube",
+            trackID: key,
+            sourceBundleID: state.browserBundleID,
+            isVideo: !state.isMusic,
+            isPlaying: state.isPlaying,
+            duration: state.duration,
+            elapsed: state.elapsed,
+            artwork: resolvedArtwork
+        )
+
+        if state.isPlaying {
+            lastActiveSource = .youtube
+        }
+        publishBestTrack()
+
+        if cachedMeta == nil {
+            fetchYouTubeOEmbed(videoID: state.videoID)
+        }
+        if resolvedArtwork == nil {
+            fetchYouTubeThumbnail(videoID: state.videoID, key: key)
+        }
+    }
+
+    private func fetchYouTubeOEmbed(videoID: String) {
+        guard !inFlightYTMetaIDs.contains(videoID) else { return }
+        inFlightYTMetaIDs.insert(videoID)
+
+        var comps = URLComponents(string: "https://www.youtube.com/oembed")
+        comps?.queryItems = [
+            URLQueryItem(name: "url", value: "https://www.youtube.com/watch?v=\(videoID)"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        guard let url = comps?.url else {
+            inFlightYTMetaIDs.remove(videoID)
+            return
+        }
+
+        urlSession.dataTask(with: url) { [weak self] data, response, error in
+            guard let self else { return }
+            defer {
+                DispatchQueue.main.async { self.inFlightYTMetaIDs.remove(videoID) }
+            }
+            guard error == nil,
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return
+            }
+            let title = (json["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let author = (json["author_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !title.isEmpty || !author.isEmpty else { return }
+
+            DispatchQueue.main.async {
+                self.ytMetaCache[videoID] = (title: title, author: author)
+                let key = "yt:\(videoID)"
+                if var cur = self.youtubeTrack, cur.trackID == key {
+                    if !title.isEmpty { cur.title = title }
+                    if !author.isEmpty { cur.artist = author }
+                    self.youtubeTrack = cur
+                    self.publishBestTrack()
+                }
+            }
+        }.resume()
+    }
+
+    private func fetchYouTubeThumbnail(videoID: String, key: String) {
+        if let cached = artworkCache.object(forKey: key as NSString) {
+            applyArtwork(cached, forKey: key)
+            return
+        }
+        guard !inFlightArtworkKeys.contains(key) else { return }
+        inFlightArtworkKeys.insert(key)
+
+        // mqdefault.jpg is native 16:9 (320x180) with zero letterbox bars and guaranteed on all videos
+        guard let mqURL = URL(string: "https://i.ytimg.com/vi/\(videoID)/mqdefault.jpg") else {
+            finishInFlightArtwork(key: key)
+            return
+        }
+
+        downloadImage(from: mqURL, forKey: key, cropYouTubeLetterbox: false) { [weak self] success in
+            if !success, let hqURL = URL(string: "https://i.ytimg.com/vi/\(videoID)/hqdefault.jpg") {
+                self?.downloadImage(from: hqURL, forKey: key, cropYouTubeLetterbox: true) { _ in }
+            }
+        }
+    }
+
+    // MARK: - MediaRemote + Distributed Notifications (Apple Music & Spotify)
 
     private func loadMediaRemote() {
         let path = "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote"
@@ -135,7 +320,7 @@ final class MediaMonitor: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            self?.handleDistributedPlayerInfo(note.userInfo, appName: "Music")
+            self?.handleDistributedPlayerInfo(note.userInfo, appName: "Music", bundleID: "com.apple.Music")
         }
         observers.append(musicObs)
 
@@ -144,16 +329,17 @@ final class MediaMonitor: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            self?.handleDistributedPlayerInfo(note.userInfo, appName: "Spotify")
+            self?.handleDistributedPlayerInfo(note.userInfo, appName: "Spotify", bundleID: "com.spotify.client")
         }
         observers.append(spotifyObs)
     }
 
-    private func handleDistributedPlayerInfo(_ info: [AnyHashable: Any]?, appName: String) {
+    private func handleDistributedPlayerInfo(_ info: [AnyHashable: Any]?, appName: String, bundleID: String) {
         guard let info else { return }
         let state = (info["Player State"] as? String ?? "").lowercased()
         if state == "stopped" {
-            self.track.isPlaying = false
+            primaryAppTrack?.isPlaying = false
+            publishBestTrack()
             return
         }
 
@@ -163,7 +349,6 @@ final class MediaMonitor: ObservableObject {
         let trackID = info["Track ID"] as? String ?? ""
         let isPlaying = (state == "playing")
 
-        // Normalize duration to seconds (both Music "Total Time" and Spotify "Duration" are in ms)
         var duration: Double = 0
         if let totalMs = info["Total Time"] as? NSNumber {
             let v = totalMs.doubleValue
@@ -174,33 +359,38 @@ final class MediaMonitor: ObservableObject {
         }
         let elapsed = (info["Playback Position"] as? NSNumber)?.doubleValue ?? 0
 
-        let newTrackKey = !trackID.isEmpty ? trackID : "\(appName)|\(artist)|\(title)|\(album)"
-        let changedTrack = (newTrackKey != activeTrackKey) || (title != track.title || artist != track.artist)
-        activeTrackKey = newTrackKey
+        let key = !trackID.isEmpty ? trackID : "\(appName)|\(artist)|\(title)|\(album)"
+        let prev = primaryAppTrack
+        let sameTrack = (prev?.cacheKey == key)
 
-        // Reuse cached cover immediately if we already fetched it for this track
-        var resolvedArtwork: NSImage? = changedTrack ? nil : track.artwork
-        if let cached = artworkCache.object(forKey: newTrackKey as NSString) {
+        var resolvedArtwork: NSImage? = sameTrack ? prev?.artwork : nil
+        if let cached = artworkCache.object(forKey: key as NSString) {
             resolvedArtwork = cached
         }
 
-        self.track = NowPlayingTrack(
+        primaryAppTrack = NowPlayingTrack(
             title: title,
             artist: artist,
             album: album,
             appName: appName,
             trackID: trackID,
+            sourceBundleID: bundleID,
+            isVideo: false,
             isPlaying: isPlaying,
             duration: duration,
             elapsed: elapsed,
             artwork: resolvedArtwork
         )
 
-        // Fetch artwork whenever we don't have one yet (not only on track change)
+        if isPlaying {
+            lastActiveSource = .primaryApp
+        }
+        publishBestTrack()
+
         if resolvedArtwork == nil && (!trackID.isEmpty || !title.isEmpty) {
             let directURL = (info["Artwork URL"] as? String).flatMap(URL.init(string:))
             resolveArtwork(
-                forKey: newTrackKey,
+                forKey: key,
                 directURL: directURL,
                 spotifyURI: appName == "Spotify" ? trackID : nil,
                 title: title,
@@ -224,20 +414,17 @@ final class MediaMonitor: ObservableObject {
             applyArtwork(cached, forKey: key)
             return
         }
-        guard !inFlightKeys.contains(key) else { return }
-        inFlightKeys.insert(key)
+        guard !inFlightArtworkKeys.contains(key) else { return }
+        inFlightArtworkKeys.insert(key)
 
-        // 1. Direct artwork URL if provided by notification
         if let directURL {
-            downloadImage(from: directURL, forKey: key) { [weak self] success in
+            downloadImage(from: directURL, forKey: key, cropYouTubeLetterbox: false) { [weak self] success in
                 if !success {
                     self?.resolveViaSpotifyOrITunes(forKey: key, spotifyURI: spotifyURI, title: title, artist: artist, album: album)
                 }
             }
             return
         }
-
-        // 2. Spotify oEmbed (using Track ID URI) -> iTunes Search fallback
         resolveViaSpotifyOrITunes(forKey: key, spotifyURI: spotifyURI, title: title, artist: artist, album: album)
     }
 
@@ -259,12 +446,8 @@ final class MediaMonitor: ObservableObject {
         }
     }
 
-    /// Converts "spotify:track:<id>" / "spotify:episode:<id>" / "https://open.spotify.com/..." into a clean open.spotify.com URL.
     private func spotifyWebURL(from uri: String) -> String? {
-        if uri.hasPrefix("https://open.spotify.com/") {
-            return uri
-        }
-        // Format: spotify:track:6rqhFgbbKwnb9MLmUQDhG6 (or spotify:local:... which has no oEmbed)
+        if uri.hasPrefix("https://open.spotify.com/") { return uri }
         let parts = uri.split(separator: ":")
         guard parts.count >= 3, parts[0] == "spotify" else { return nil }
         let kind = String(parts[1])
@@ -292,14 +475,14 @@ final class MediaMonitor: ObservableObject {
                 DispatchQueue.main.async { completion(false) }
                 return
             }
-            self.downloadImage(from: thumbURL, forKey: key, completion: completion)
+            self.downloadImage(from: thumbURL, forKey: key, cropYouTubeLetterbox: false, completion: completion)
         }.resume()
     }
 
     private func fetchITunesArtwork(title: String, artist: String, album: String, forKey key: String) {
         let query = [artist, title].filter { !$0.isEmpty }.joined(separator: " ")
         guard !query.isEmpty else {
-            finishInFlight(key: key)
+            finishInFlightArtwork(key: key)
             return
         }
 
@@ -311,7 +494,7 @@ final class MediaMonitor: ObservableObject {
             URLQueryItem(name: "limit", value: "1")
         ]
         guard let url = comps?.url else {
-            finishInFlight(key: key)
+            finishInFlightArtwork(key: key)
             return
         }
 
@@ -324,30 +507,42 @@ final class MediaMonitor: ObservableObject {
                   let results = json["results"] as? [[String: Any]],
                   let first = results.first,
                   let art100 = first["artworkUrl100"] as? String else {
-                self?.finishInFlight(key: key)
+                self?.finishInFlightArtwork(key: key)
                 return
             }
             let artHiRes = art100.replacingOccurrences(of: "100x100bb", with: "600x600bb")
             guard let imgURL = URL(string: artHiRes) ?? URL(string: art100) else {
-                self.finishInFlight(key: key)
+                self.finishInFlightArtwork(key: key)
                 return
             }
-            self.downloadImage(from: imgURL, forKey: key) { _ in }
+            self.downloadImage(from: imgURL, forKey: key, cropYouTubeLetterbox: false) { _ in }
         }.resume()
     }
 
-    private func downloadImage(from url: URL, forKey key: String, completion: @escaping (Bool) -> Void) {
-        urlSession.dataTask(with: url) { [weak self] data, _, error in
-            guard let self, error == nil, let data, let image = NSImage(data: data) else {
+    private func downloadImage(
+        from url: URL,
+        forKey key: String,
+        cropYouTubeLetterbox: Bool,
+        completion: @escaping (Bool) -> Void
+    ) {
+        urlSession.dataTask(with: url) { [weak self] data, response, error in
+            guard let self,
+                  error == nil,
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let data,
+                  var image = NSImage(data: data) else {
                 DispatchQueue.main.async {
-                    self?.finishInFlight(key: key)
+                    self?.finishInFlightArtwork(key: key)
                     completion(false)
                 }
                 return
             }
+            if cropYouTubeLetterbox {
+                image = YouTubeMonitor.cropToWidescreenIfLetterboxed(image)
+            }
             DispatchQueue.main.async {
                 self.artworkCache.setObject(image, forKey: key as NSString)
-                self.finishInFlight(key: key)
+                self.finishInFlightArtwork(key: key)
                 self.applyArtwork(image, forKey: key)
                 completion(true)
             }
@@ -355,15 +550,20 @@ final class MediaMonitor: ObservableObject {
     }
 
     private func applyArtwork(_ image: NSImage, forKey key: String) {
-        guard activeTrackKey == key || track.cacheKey == key else { return }
-        var updated = track
-        updated.artwork = image
-        track = updated
+        if var cur = primaryAppTrack, cur.cacheKey == key {
+            cur.artwork = image
+            primaryAppTrack = cur
+        }
+        if var cur = youtubeTrack, cur.cacheKey == key {
+            cur.artwork = image
+            youtubeTrack = cur
+        }
+        publishBestTrack()
     }
 
-    private func finishInFlight(key: String) {
+    private func finishInFlightArtwork(key: String) {
         DispatchQueue.main.async { [weak self] in
-            self?.inFlightKeys.remove(key)
+            self?.inFlightArtworkKeys.remove(key)
         }
     }
 
@@ -382,40 +582,35 @@ final class MediaMonitor: ObservableObject {
 
             guard !title.isEmpty || !artist.isEmpty else { return }
 
-            let sameSong = (title == self.track.title && artist == self.track.artist)
-            let key = sameSong && !self.activeTrackKey.isEmpty
-                ? self.activeTrackKey
-                : "MR|\(artist)|\(title)|\(album)"
-            self.activeTrackKey = key
+            let sameAsApp = (primaryAppTrack?.title == title && primaryAppTrack?.artist == artist)
+            let key = sameAsApp ? (primaryAppTrack?.cacheKey ?? "MR|\(artist)|\(title)") : "MR|\(artist)|\(title)|\(album)"
 
-            var artwork: NSImage? = sameSong ? self.track.artwork : self.artworkCache.object(forKey: key as NSString)
+            var artwork: NSImage? = sameAsApp ? primaryAppTrack?.artwork : artworkCache.object(forKey: key as NSString)
             if let artData = dict["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data,
                let img = NSImage(data: artData) {
                 artwork = img
-                self.artworkCache.setObject(img, forKey: key as NSString)
+                artworkCache.setObject(img, forKey: key as NSString)
             }
 
-            self.track = NowPlayingTrack(
+            let playing = rate > 0.01
+            primaryAppTrack = NowPlayingTrack(
                 title: title,
                 artist: artist,
                 album: album,
-                appName: self.track.appName.isEmpty ? "Now Playing" : self.track.appName,
-                trackID: sameSong ? self.track.trackID : "",
-                isPlaying: rate > 0.01,
+                appName: sameAsApp ? (primaryAppTrack?.appName ?? "Now Playing") : "Now Playing",
+                trackID: sameAsApp ? (primaryAppTrack?.trackID ?? "") : "",
+                sourceBundleID: sameAsApp ? (primaryAppTrack?.sourceBundleID ?? "") : "",
+                isVideo: false,
+                isPlaying: playing,
                 duration: duration,
                 elapsed: elapsed,
                 artwork: artwork
             )
+            if playing { lastActiveSource = .primaryApp }
+            publishBestTrack()
 
             if artwork == nil {
-                self.resolveArtwork(
-                    forKey: key,
-                    directURL: nil,
-                    spotifyURI: nil,
-                    title: title,
-                    artist: artist,
-                    album: album
-                )
+                resolveArtwork(forKey: key, directURL: nil, spotifyURI: nil, title: title, artist: artist, album: album)
             }
         }
     }
@@ -424,7 +619,12 @@ final class MediaMonitor: ObservableObject {
         if let fn = sendCommandFn {
             _ = fn(kMRTogglePlayPause, nil)
         }
-        track.isPlaying.toggle()
+        if lastActiveSource == .youtube {
+            youtubeTrack?.isPlaying.toggle()
+        } else {
+            primaryAppTrack?.isPlaying.toggle()
+        }
+        publishBestTrack()
     }
 
     func nextTrack() {
@@ -437,5 +637,14 @@ final class MediaMonitor: ObservableObject {
         if let fn = sendCommandFn {
             _ = fn(kMRPreviousTrack, nil)
         }
+    }
+
+    /// Brings the currently playing source app/browser (e.g., Chrome, Safari, Spotify, Music) to the front.
+    func openSourceApp() {
+        guard !track.sourceBundleID.isEmpty,
+              let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == track.sourceBundleID }) else {
+            return
+        }
+        app.activate()
     }
 }
