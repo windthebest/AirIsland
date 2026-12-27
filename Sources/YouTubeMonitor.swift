@@ -262,8 +262,8 @@ final class YouTubeMonitor {
         }
         guard let raw = rawOpt, !raw.isEmpty else { return nil }
 
-        // Format: URL \t TITLE \t PLAYING_STATE ("1"/"0"/"?") \t ELAPSED \t DURATION \t CHANNEL
-        let fields = raw.components(separatedBy: "\t")
+        // Format: URL ||| TITLE ||| PLAYING_STATE ("1"/"0"/"?") ||| ELAPSED ||| DURATION ||| CHANNEL
+        let fields = raw.components(separatedBy: "|||")
         guard fields.count >= 2 else { return nil }
 
         let urlStr = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -357,12 +357,12 @@ final class YouTubeMonitor {
             set u to URL of chosenTab
             set nm to title of chosenTab
             try
-                set jsRes to execute chosenTab javascript "(function(){var v=document.querySelector('video');if(!v)return '';var c=(document.querySelector('#channel-name a, ytd-channel-name a, .byline.ytmusic-player-bar')||{}).textContent||'';return (v.paused?'0':'1')+'\\t'+(v.currentTime||0)+'\\t'+(isFinite(v.duration)?v.duration:0)+'\\t'+c.trim();})()"
+                set jsRes to execute chosenTab javascript "(function(){var v=document.querySelector('video');if(!v)return '';var c=(document.querySelector('#channel-name a, ytd-channel-name a, .byline.ytmusic-player-bar')||{}).textContent||'';return (v.paused?'0':'1')+'|||'+(v.currentTime||0)+'|||'+(isFinite(v.duration)?v.duration:0)+'|||'+c.trim();})()"
                 if jsRes is not missing value and jsRes is not "" then
-                    return u & tab & nm & tab & jsRes
+                    return u & "|||" & nm & "|||" & jsRes
                 end if
             end try
-            return u & tab & nm & tab & "?" & tab & "-1" & tab & "0" & tab & ""
+            return u & "|||" & nm & "|||?|||-1|||0|||"
         end tell
         """
     }
@@ -409,12 +409,12 @@ final class YouTubeMonitor {
             set u to URL of chosenTab
             set nm to name of chosenTab
             try
-                set jsRes to do JavaScript "(function(){var v=document.querySelector('video');if(!v)return '';var c=(document.querySelector('#channel-name a, ytd-channel-name a, .byline.ytmusic-player-bar')||{}).textContent||'';return (v.paused?'0':'1')+'\\t'+(v.currentTime||0)+'\\t'+(isFinite(v.duration)?v.duration:0)+'\\t'+c.trim();})()" in chosenTab
+                set jsRes to do JavaScript "(function(){var v=document.querySelector('video');if(!v)return '';var c=(document.querySelector('#channel-name a, ytd-channel-name a, .byline.ytmusic-player-bar')||{}).textContent||'';return (v.paused?'0':'1')+'|||'+(v.currentTime||0)+'|||'+(isFinite(v.duration)?v.duration:0)+'|||'+c.trim();})()" in chosenTab
                 if jsRes is not missing value and jsRes is not "" then
-                    return u & tab & nm & tab & jsRes
+                    return u & "|||" & nm & "|||" & jsRes
                 end if
             end try
-            return u & tab & nm & tab & "?" & tab & "-1" & tab & "0" & tab & ""
+            return u & "|||" & nm & "|||?|||-1|||0|||"
         end tell
         """
     }
