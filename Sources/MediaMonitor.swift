@@ -13,12 +13,20 @@ struct NowPlayingTrack: Equatable {
     var isPlaying: Bool
     var duration: Double
     var elapsed: Double
+    var elapsedTimestamp: Date = Date()
     var artwork: NSImage?
 
     var isEmpty: Bool { title.isEmpty && artist.isEmpty }
     var cacheKey: String {
         if !trackID.isEmpty { return trackID }
         return "\(appName)|\(artist)|\(title)|\(album)"
+    }
+
+    /// Computes live elapsed position mathematically without needing a 1Hz `@Published` timer!
+    func currentElapsed(at now: Date = Date()) -> Double {
+        guard isPlaying else { return max(0, elapsed) }
+        let live = elapsed + max(0, now.timeIntervalSince(elapsedTimestamp))
+        return duration > 0 ? min(duration, live) : live
     }
 
     static func == (lhs: NowPlayingTrack, rhs: NowPlayingTrack) -> Bool {
@@ -84,10 +92,9 @@ final class MediaMonitor: ObservableObject {
     private let kMRPreviousTrack: UInt32 = 5
 
     private var observers: [NSObjectProtocol] = []
-    private var mrPollTimer: Timer?
     private let youtubeMonitor = YouTubeMonitor()
 
-    // Artwork & YouTube metadata caches
+    // Bounded Retina-downscaled artwork & YouTube metadata caches
     private let artworkCache = NSCache<NSString, NSImage>()
     private var ytMetaCache: [String: (title: String, author: String)] = [:]
     private var inFlightArtworkKeys = Set<String>()
@@ -97,26 +104,20 @@ final class MediaMonitor: ObservableObject {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
         cfg.timeoutIntervalForResource = 12
+        cfg.urlCache = URLCache(memoryCapacity: 2 * 1024 * 1024, diskCapacity: 8 * 1024 * 1024)
         return URLSession(configuration: cfg)
     }()
 
     init() {
-        artworkCache.countLimit = 100
+        artworkCache.countLimit = 30
+        artworkCache.totalCostLimit = 4 * 1024 * 1024
         loadMediaRemote()
         registerDistributedNotifications()
         startYouTubeMonitor()
         fetchMediaRemoteInfo()
-
-        mrPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            if self.track.isPlaying && self.track.duration > 0 {
-                self.track.elapsed = min(self.track.duration, self.track.elapsed + 1.0)
-            }
-        }
     }
 
     deinit {
-        mrPollTimer?.invalidate()
         youtubeMonitor.stop()
         for obs in observers {
             DistributedNotificationCenter.default().removeObserver(obs)
@@ -144,7 +145,8 @@ final class MediaMonitor: ObservableObject {
         }
 
         if let chosen {
-            if chosen != track || abs(chosen.elapsed - track.elapsed) >= 1.5 {
+            let now = Date()
+            if chosen != track || abs(chosen.currentElapsed(at: now) - track.currentElapsed(at: now)) >= 2.5 {
                 track = chosen
             }
         } else if !track.isEmpty {
@@ -274,6 +276,9 @@ final class MediaMonitor: ObservableObject {
             guard !title.isEmpty || !author.isEmpty else { return }
 
             DispatchQueue.main.async {
+                if self.ytMetaCache.count >= 60 {
+                    self.ytMetaCache.removeAll(keepingCapacity: true)
+                }
                 self.ytMetaCache[videoID] = (title: title, author: author)
                 let key = "yt:\(videoID)"
                 if var cur = self.youtubeTrack, cur.trackID == key {
@@ -563,6 +568,35 @@ final class MediaMonitor: ObservableObject {
         }.resume()
     }
 
+    /// Downscales artwork on a background thread to Retina display size (~180px max edge)
+    /// to cut memory footprint by >15x with zero visual loss inside the Dynamic Island.
+    private static func downscaleForIsland(_ image: NSImage, maxPixelEdge: CGFloat = 180) -> NSImage {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        let w = CGFloat(cg.width)
+        let h = CGFloat(cg.height)
+        let longest = max(w, h)
+        guard longest > maxPixelEdge, w > 0, h > 0 else { return image }
+
+        let scale = maxPixelEdge / longest
+        let tw = max(1, Int(round(w * scale)))
+        let th = max(1, Int(round(h * scale)))
+        guard let ctx = CGContext(
+            data: nil,
+            width: tw,
+            height: th,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            return image
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        guard let scaled = ctx.makeImage() else { return image }
+        return NSImage(cgImage: scaled, size: NSSize(width: CGFloat(tw) / 2.0, height: CGFloat(th) / 2.0))
+    }
+
     private func downloadImage(
         from url: URL,
         forKey key: String,
@@ -584,8 +618,10 @@ final class MediaMonitor: ObservableObject {
             if cropYouTubeLetterbox {
                 image = YouTubeMonitor.cropToWidescreenIfLetterboxed(image)
             }
+            image = Self.downscaleForIsland(image)
+            let estBytes = Int(image.size.width * image.size.height * 16)
             DispatchQueue.main.async {
-                self.artworkCache.setObject(image, forKey: key as NSString)
+                self.artworkCache.setObject(image, forKey: key as NSString, cost: max(4096, estBytes))
                 self.finishInFlightArtwork(key: key)
                 self.applyArtwork(image, forKey: key)
                 completion(true)
@@ -631,9 +667,11 @@ final class MediaMonitor: ObservableObject {
 
             var artwork: NSImage? = sameAsApp ? primaryAppTrack?.artwork : artworkCache.object(forKey: key as NSString)
             if let artData = dict["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data,
-               let img = NSImage(data: artData) {
+               let rawImg = NSImage(data: artData) {
+                let img = Self.downscaleForIsland(rawImg)
                 artwork = img
-                artworkCache.setObject(img, forKey: key as NSString)
+                let estBytes = Int(img.size.width * img.size.height * 16)
+                artworkCache.setObject(img, forKey: key as NSString, cost: max(4096, estBytes))
             }
 
             let playing = rate > 0.01
@@ -665,9 +703,19 @@ final class MediaMonitor: ObservableObject {
             _ = fn(kMRTogglePlayPause, nil)
         }
         if lastActiveSource == .youtube {
-            youtubeTrack?.isPlaying.toggle()
+            if var yt = youtubeTrack {
+                yt.elapsed = yt.currentElapsed()
+                yt.elapsedTimestamp = Date()
+                yt.isPlaying.toggle()
+                youtubeTrack = yt
+            }
         } else {
-            primaryAppTrack?.isPlaying.toggle()
+            if var app = primaryAppTrack {
+                app.elapsed = app.currentElapsed()
+                app.elapsedTimestamp = Date()
+                app.isPlaying.toggle()
+                primaryAppTrack = app
+            }
         }
         publishBestTrack()
     }
