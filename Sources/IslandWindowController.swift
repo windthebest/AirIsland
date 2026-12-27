@@ -354,6 +354,7 @@ final class IslandWindowController: NSObject {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Start 5m Timer", action: #selector(menuTimer5), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Start 25m Focus", action: #selector(menuTimer25), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Open Apple Clock", action: #selector(menuOpenClock), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Open Drop Shelf", action: #selector(menuOpenShelf), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Preview Charging Pill", action: #selector(menuPreviewCharging), keyEquivalent: ""))
@@ -403,6 +404,10 @@ final class IslandWindowController: NSObject {
             try? FileManager.default.removeItem(at: url)
         }
         launchAtLoginMenuItem?.state = isLaunchAtLoginEnabled() ? .on : .off
+    }
+
+    @objc private func menuOpenClock() {
+        AppleClockMonitor.openClockApp()
     }
 
     @objc private func menuOpenPositionSize() {
