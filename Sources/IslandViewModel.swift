@@ -13,6 +13,15 @@ enum IslandMode: Equatable {
 enum ExpandedViewKind: Equatable {
     case media
     case timer
+    case stopwatch
+    case shelf
+}
+
+enum CompactActivityKind: Equatable {
+    case none
+    case media
+    case timer
+    case stopwatch
     case shelf
 }
 
@@ -81,6 +90,7 @@ final class IslandViewModel: ObservableObject {
     let battery = BatteryMonitor()
     let audio = AudioMonitor()
     let timer = LiveTimerManager()
+    let appleClock = AppleClockMonitor()
     let shelf = ShelfManager()
 
     private var cancellables = Set<AnyCancellable>()
@@ -99,13 +109,55 @@ final class IslandViewModel: ObservableObject {
     static let adjunctPillDiameter: CGFloat = 37
     static let adjunctGap: CGFloat = 8
 
-    var hasCompactActivity: Bool {
-        media.track.isPlaying || timer.isActive || !shelf.items.isEmpty
+    var hasAnyTimer: Bool {
+        appleClock.hasActiveTimer || timer.isActive
     }
 
-    /// Apple CenterHUDAdjunctMitosis: detached circular pill when music + timer/shelf coexist.
+    var hasActiveStopwatch: Bool {
+        appleClock.hasActiveStopwatch
+    }
+
+    var primaryCompactActivity: CompactActivityKind {
+        if media.track.isPlaying { return .media }
+        if appleClock.primaryTimer?.isFiring() == true { return .timer }
+        if appleClock.primaryTimer?.isRunning == true || timer.isRunning { return .timer }
+        if appleClock.stopwatch?.isRunning == true { return .stopwatch }
+        if hasAnyTimer { return .timer }
+        if hasActiveStopwatch { return .stopwatch }
+        if !shelf.items.isEmpty { return .shelf }
+        return .none
+    }
+
+    /// Secondary live activity shown in the detached circular Mitosis pill beside the island.
+    var mitosisAdjunctKind: CompactActivityKind? {
+        switch primaryCompactActivity {
+        case .media:
+            if appleClock.primaryTimer?.isRunning == true || timer.isRunning { return .timer }
+            if appleClock.stopwatch?.isRunning == true { return .stopwatch }
+            if hasAnyTimer { return .timer }
+            if hasActiveStopwatch { return .stopwatch }
+            if !shelf.items.isEmpty { return .shelf }
+            return nil
+        case .timer:
+            if hasActiveStopwatch { return .stopwatch }
+            if !shelf.items.isEmpty { return .shelf }
+            return nil
+        case .stopwatch:
+            if hasAnyTimer { return .timer }
+            if !shelf.items.isEmpty { return .shelf }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    var hasCompactActivity: Bool {
+        primaryCompactActivity != .none
+    }
+
+    /// Apple CenterHUDAdjunctMitosis: detached circular pill when two live activities coexist.
     var showsMitosisAdjunct: Bool {
-        mode == .compact && media.track.isPlaying && (timer.isActive || !shelf.items.isEmpty)
+        mode == .compact && mitosisAdjunctKind != nil
     }
 
     var expandedSize: CGSize {
@@ -116,7 +168,14 @@ final class IslandViewModel: ObservableObject {
             }
             return CGSize(width: Self.expandedWidth, height: showInlineVolume ? 212 : 184)
         case .timer:
-            return CGSize(width: 392, height: 136)
+            let extraTimers = max(0, min(2, appleClock.activeTimers.count - 1))
+            if extraTimers > 0 {
+                return CGSize(width: 404, height: 144 + CGFloat(extraTimers) * 32)
+            }
+            return CGSize(width: 398, height: 138)
+        case .stopwatch:
+            let hasLaps = !(appleClock.stopwatch?.laps.isEmpty ?? true)
+            return CGSize(width: 398, height: hasLaps ? 174 : 138)
         case .shelf:
             return CGSize(width: 392, height: shelf.items.isEmpty ? 148 : 168)
         }
@@ -133,7 +192,16 @@ final class IslandViewModel: ObservableObject {
         case .idle:
             return CGSize(width: baseW + hoverW, height: baseH + hoverH)
         case .compact:
-            let extra: CGFloat = timer.isActive && !media.track.isPlaying ? 126 : 112
+            let extra: CGFloat
+            switch primaryCompactActivity {
+            case .stopwatch:
+                extra = 146
+            case .timer:
+                let longTimer = (appleClock.primaryTimer?.remainingTime() ?? Double(timer.remainingSeconds)) >= 3600
+                extra = longTimer ? 146 : 128
+            default:
+                extra = 112
+            }
             return CGSize(
                 width: max(baseW + extra, 296) + hoverW,
                 height: max(baseH + 3.5, Self.compactHeight) + hoverH
@@ -190,6 +258,21 @@ final class IslandViewModel: ObservableObject {
             self?.reconcileRestingMode()
         }.store(in: &cancellables)
 
+        appleClock.objectWillChange.sink { [weak self] _ in
+            guard let self else { return }
+            self.objectWillChange.send()
+            DispatchQueue.main.async {
+                if self.mode == .expanded {
+                    if self.expandedKind == .timer && !self.hasAnyTimer {
+                        self.expandedKind = self.preferredExpandedKind()
+                    } else if self.expandedKind == .stopwatch && !self.hasActiveStopwatch {
+                        self.expandedKind = self.preferredExpandedKind()
+                    }
+                }
+                self.reconcileRestingMode()
+            }
+        }.store(in: &cancellables)
+
         battery.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
@@ -219,6 +302,10 @@ final class IslandViewModel: ObservableObject {
 
         timer.onTimerFinished = { [weak self] label in
             self?.presentAlert(.timerDone(label), duration: 4.5)
+        }
+
+        appleClock.onTimerFinished = { [weak self] label in
+            self?.presentAlert(.timerDone(label), duration: 5.0)
         }
     }
 
@@ -305,7 +392,11 @@ final class IslandViewModel: ObservableObject {
     private func preferredExpandedKind() -> ExpandedViewKind {
         if isDragTargeted { return .shelf }
         if !media.track.isEmpty && media.track.isPlaying { return .media }
-        if timer.isActive { return .timer }
+        if appleClock.primaryTimer?.isFiring() == true { return .timer }
+        if appleClock.primaryTimer?.isRunning == true || timer.isRunning { return .timer }
+        if appleClock.stopwatch?.isRunning == true { return .stopwatch }
+        if hasAnyTimer { return .timer }
+        if hasActiveStopwatch { return .stopwatch }
         return .media
     }
 
