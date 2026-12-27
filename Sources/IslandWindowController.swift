@@ -74,6 +74,13 @@ final class IslandWindowController: NSObject {
     private var localMouseMonitor: Any?
     private var globalClickMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var launchAtLoginMenuItem: NSMenuItem?
+
+    private static let launchAgentLabel = "local.airisland.app"
+    private static var launchAgentURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+    }
 
     override init() {
         super.init()
@@ -238,12 +245,46 @@ final class IslandWindowController: NSObject {
         menu.addItem(NSMenuItem(title: "Preview Charging Pill", action: #selector(menuPreviewCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Preview Audio Output Pill", action: #selector(menuPreviewAudio), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
+        let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(menuToggleLaunchAtLogin), keyEquivalent: "")
+        loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
+        menu.addItem(loginItem)
+        self.launchAtLoginMenuItem = loginItem
         menu.addItem(NSMenuItem(title: "Re-center on Notch", action: #selector(menuRecenter), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Quit AirIsland", action: #selector(menuQuit), keyEquivalent: "q"))
 
         for mi in menu.items { mi.target = self }
         item.menu = menu
         self.statusItem = item
+    }
+
+    private func isLaunchAtLoginEnabled() -> Bool {
+        FileManager.default.fileExists(atPath: Self.launchAgentURL.path)
+    }
+
+    private func setLaunchAtLogin(enabled: Bool) {
+        let url = Self.launchAgentURL
+        if enabled {
+            guard let execPath = Bundle.main.executablePath else { return }
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "Label": Self.launchAgentLabel,
+                "ProgramArguments": [execPath],
+                "RunAtLoad": true,
+                "KeepAlive": false,
+                "ProcessType": "Interactive"
+            ]
+            if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                try? data.write(to: url, options: .atomic)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+        launchAtLoginMenuItem?.state = isLaunchAtLoginEnabled() ? .on : .off
+    }
+
+    @objc private func menuToggleLaunchAtLogin() {
+        setLaunchAtLogin(enabled: !isLaunchAtLoginEnabled())
     }
 
     @objc private func menuToggle() { viewModel.toggleExpanded() }
