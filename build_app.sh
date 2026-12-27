@@ -27,6 +27,10 @@ swiftc \
     "$PROJECT_DIR"/Sources/*.swift \
     -o "$MACOS_DIR/AirIsland"
 
+if [ -f "$PROJECT_DIR/Assets/AppIcon.icns" ]; then
+    cp "$PROJECT_DIR/Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -36,6 +40,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>AirIsland</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>local.airisland.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
