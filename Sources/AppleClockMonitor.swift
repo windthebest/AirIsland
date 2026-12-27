@@ -158,26 +158,81 @@ final class AppleClockMonitor: ObservableObject {
     private static let clockAppURL = URL(fileURLWithPath: "/System/Applications/Clock.app")
 
     private var pollTimer: Timer?
+    private var currentPollInterval: TimeInterval = 0
+    private var nextFireWork: DispatchWorkItem?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var notifiedFiredKeys = Set<String>()
     private var darwinObserverRegistered = false
 
     init() {
-        refresh()
         registerDarwinNotifications()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.refresh()
-        }
-        pollTimer?.tolerance = 0.1
+        registerWorkspaceObservers()
+        refresh()
     }
 
     deinit {
         pollTimer?.invalidate()
+        nextFireWork?.cancel()
+        for obs in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
         if darwinObserverRegistered {
             CFNotificationCenterRemoveEveryObserver(
                 CFNotificationCenterGetDarwinNotifyCenter(),
                 Unmanaged.passUnretained(self).toOpaque()
             )
         }
+    }
+
+    private func registerWorkspaceObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        let events: [NSNotification.Name] = [
+            NSWorkspace.didLaunchApplicationNotification,
+            NSWorkspace.didActivateApplicationNotification,
+            NSWorkspace.didTerminateApplicationNotification
+        ]
+        for event in events {
+            let obs = nc.addObserver(forName: event, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == "com.apple.clock" else {
+                    return
+                }
+                self?.refresh()
+            }
+            workspaceObservers.append(obs)
+        }
+    }
+
+    private func isClockAppRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.apple.clock" }
+    }
+
+    private func updatePollCadence() {
+        let target: TimeInterval = (hasAnyActivity || isClockAppRunning()) ? 0.85 : 3.0
+        guard abs(target - currentPollInterval) > 0.05 else { return }
+        currentPollInterval = target
+        pollTimer?.invalidate()
+        let t = Timer.scheduledTimer(withTimeInterval: target, repeats: true) { [weak self] _ in
+            self?.refresh()
+        }
+        t.tolerance = target >= 2.0 ? 0.8 : 0.18
+        pollTimer = t
+    }
+
+    private func scheduleExactNextFireRefresh(now: Date) {
+        nextFireWork?.cancel()
+        nextFireWork = nil
+        guard let soonest = activeTimers.first(where: { $0.isRunning && !$0.isFiring(at: now) }),
+              let fireDate = soonest.fireDate else {
+            return
+        }
+        let delay = fireDate.timeIntervalSince(now)
+        guard delay > 0.05, delay < 86400 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.refresh()
+        }
+        nextFireWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.05, execute: work)
     }
 
     private func registerDarwinNotifications() {
@@ -231,10 +286,12 @@ final class AppleClockMonitor: ObservableObject {
 
         if parsedTimers != activeTimers {
             activeTimers = parsedTimers
+            scheduleExactNextFireRefresh(now: now)
         }
         if parsedStopwatch != stopwatch {
             stopwatch = parsedStopwatch
         }
+        updatePollCadence()
     }
 
     private func readTimers(now: Date) -> [AppleClockTimer] {
