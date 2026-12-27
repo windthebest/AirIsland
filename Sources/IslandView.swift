@@ -423,26 +423,29 @@ struct IslandView: View {
     }
 
     private var compactArtworkView: some View {
-        Group {
+        let isVideo = vm.media.track.isVideo
+        return Group {
             if let art = vm.media.track.artwork {
                 Image(nsImage: art)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
             } else {
                 LinearGradient(
-                    colors: [vm.artworkAccent, vm.artworkAccent.opacity(0.55)],
+                    colors: isVideo
+                        ? [Color(red: 1.0, green: 0.23, blue: 0.19), Color(red: 0.72, green: 0.08, blue: 0.12)]
+                        : [vm.artworkAccent, vm.artworkAccent.opacity(0.55)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
                 .overlay(
-                    Image(systemName: "music.note")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: isVideo ? "play.fill" : "music.note")
+                        .font(.system(size: isVideo ? 9 : 10, weight: .semibold))
                         .foregroundColor(.white)
                 )
             }
         }
-        .frame(width: 21, height: 21)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(width: isVideo ? 29 : 21, height: isVideo ? 19 : 21)
+        .clipShape(RoundedRectangle(cornerRadius: isVideo ? 5 : 6, style: .continuous))
     }
 
     // MARK: - Transient CenterHUD Alert Pill
@@ -648,71 +651,116 @@ struct IslandView: View {
     // MARK: Expanded — Authentic Apple Dynamic Island Media Player
 
     private var expandedNowPlayingView: some View {
-        VStack(spacing: 12) {
-            // Top Row: Concentric 56x56 Artwork + Title/Artist + Live 6-bar Waveform
-            HStack(spacing: 13) {
-                ZStack {
-                    if let art = vm.media.track.artwork {
-                        Image(nsImage: art)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    } else {
-                        LinearGradient(
-                            colors: [vm.artworkAccent, vm.artworkAccent.opacity(0.45)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        Image(systemName: "music.note")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.92))
+        let isVideo = vm.media.track.isVideo
+        let thumbW: CGFloat = isVideo ? 78 : 54
+        let thumbH: CGFloat = isVideo ? 46 : 54
+        let thumbRadius: CGFloat = isVideo ? 11 : 14
+
+        return VStack(spacing: 12) {
+            // Top Row: Concentric Artwork (16:9 for YouTube, 1:1 for Music/Spotify) + Title/Channel + Waveform
+            HStack(spacing: 12) {
+                Button {
+                    vm.triggerHaptic(.generic)
+                    vm.media.openSourceApp()
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        if let art = vm.media.track.artwork {
+                            Image(nsImage: art)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            LinearGradient(
+                                colors: isVideo
+                                    ? [Color(red: 1.0, green: 0.23, blue: 0.19), Color(red: 0.62, green: 0.06, blue: 0.10)]
+                                    : [vm.artworkAccent, vm.artworkAccent.opacity(0.45)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            Image(systemName: isVideo ? "play.fill" : "music.note")
+                                .font(.system(size: isVideo ? 18 : 22, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.92))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+
+                        if isVideo {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 7.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2.5)
+                                .background(Color(red: 1.0, green: 0.23, blue: 0.19).opacity(0.92), in: Capsule())
+                                .padding(4)
+                        }
                     }
+                    .frame(width: thumbW, height: thumbH)
+                    .clipShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+                    )
+                    .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
                 }
-                .frame(width: 54, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-                )
-                .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
+                .buttonStyle(IslandBounceButtonStyle())
+                .help("Open \(vm.media.track.appName)")
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(vm.media.track.title)
-                        .font(.system(size: 14.5, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white)
                         .lineLimit(1)
                     Text(vm.media.track.artist.isEmpty ? vm.media.track.appName : vm.media.track.artist)
-                        .font(.system(size: 12.5, weight: .regular))
+                        .font(.system(size: 12, weight: .regular))
                         .foregroundColor(.white.opacity(0.55))
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    vm.media.openSourceApp()
+                }
 
                 AppleWaveformView(isPlaying: vm.media.track.isPlaying, tint: vm.artworkAccent, height: 17)
             }
 
-            // Middle Row: Apple Scrubber Bar with tabular timestamps
-            HStack(spacing: 8) {
-                Text(formatTime(vm.media.track.elapsed))
-                    .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
-                    .foregroundColor(.white.opacity(0.45))
+            // Middle Row: Apple Scrubber Bar (or clean YouTube live status pill when duration isn't exposed by browser)
+            if vm.media.track.duration > 0 {
+                HStack(spacing: 8) {
+                    Text(formatTime(vm.media.track.elapsed))
+                        .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundColor(.white.opacity(0.45))
 
-                GeometryReader { geo in
-                    let pct = vm.media.track.duration > 0
-                        ? CGFloat(min(1, max(0, vm.media.track.elapsed / vm.media.track.duration)))
-                        : 0
-                    ZStack(alignment: .leading) {
-                        Capsule(style: .continuous)
-                            .fill(Color.white.opacity(0.18))
-                        Capsule(style: .continuous)
-                            .fill(Color.white.opacity(0.88))
-                            .frame(width: max(4, geo.size.width * pct))
+                    GeometryReader { geo in
+                        let pct = CGFloat(min(1, max(0, vm.media.track.elapsed / vm.media.track.duration)))
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.18))
+                            Capsule(style: .continuous)
+                                .fill(isVideo ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color.white.opacity(0.88))
+                                .frame(width: max(4, geo.size.width * pct))
+                        }
+                    }
+                    .frame(height: 4.5)
+
+                    Text("-\(formatTime(max(0, vm.media.track.duration - vm.media.track.elapsed)))")
+                        .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundColor(.white.opacity(0.45))
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(vm.media.track.isPlaying ? (isVideo ? Color(red: 1.0, green: 0.27, blue: 0.23) : vm.artworkAccent) : Color.white.opacity(0.3))
+                        .frame(width: 5.5, height: 5.5)
+                    Text(vm.media.track.isPlaying ? "Playing in \(vm.media.track.album.isEmpty ? vm.media.track.appName : vm.media.track.album)" : "Paused")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.48))
+                    Spacer()
+                    if vm.media.track.elapsed > 0 {
+                        Text(formatTime(vm.media.track.elapsed))
+                            .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundColor(.white.opacity(0.40))
                     }
                 }
-                .frame(height: 4.5)
-
-                Text(vm.media.track.duration > 0 ? "-\(formatTime(max(0, vm.media.track.duration - vm.media.track.elapsed)))" : "--:--")
-                    .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
-                    .foregroundColor(.white.opacity(0.45))
+                .padding(.vertical, 1)
             }
 
             // Optional inline Apple Volume bar when toggled via the audio output icon
