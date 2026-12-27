@@ -12,6 +12,7 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 echo "Compiling AirIsland (arm64)..."
 swiftc \
     -O \
+    -whole-module-optimization \
     -parse-as-library \
     -swift-version 5 \
     -target arm64-apple-macosx14.0 \
