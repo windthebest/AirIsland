@@ -108,7 +108,6 @@ final class MediaMonitor: ObservableObject {
             if self.track.isPlaying && self.track.duration > 0 {
                 self.track.elapsed = min(self.track.duration, self.track.elapsed + 1.0)
             }
-            self.fetchMediaRemoteInfo()
         }
     }
 
