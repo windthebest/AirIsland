@@ -191,9 +191,6 @@ struct IslandView: View {
         let adjunctOffset = size.width / 2 + IslandViewModel.adjunctGap + adjunctDiameter / 2
 
         ZStack(alignment: .top) {
-            Color.clear
-                .frame(width: vm.canvasSize.width, height: vm.canvasSize.height)
-
             // DETACHED MITOSIS ADJUNCT PILL (Apple CenterHUDAdjunctMitosisZone!)
             if vm.showsMitosisAdjunct {
                 mitosisAdjunctPill
