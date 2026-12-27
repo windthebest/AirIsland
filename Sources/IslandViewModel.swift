@@ -306,7 +306,6 @@ final class IslandViewModel: ObservableObject {
         if isDragTargeted { return .shelf }
         if !media.track.isEmpty && media.track.isPlaying { return .media }
         if timer.isActive { return .timer }
-        if !shelf.items.isEmpty { return .shelf }
         return .media
     }
 
