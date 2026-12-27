@@ -18,10 +18,11 @@ struct YouTubePlaybackState: Equatable {
 /// Detects YouTube videos (youtube.com/watch, /shorts, /live, music.youtube.com) in
 /// Safari, Google Chrome, Arc, Brave, Edge, Vivaldi, Opera, and Orion.
 ///
-/// Uses thread-safe `/usr/bin/osascript` polling for running browsers combined with:
-/// 1. Direct `<video>` DOM inspection when "Allow JavaScript from Apple Events" is enabled
-/// 2. CoreAudio per-process output check + default audio output `IsRunningSomewhere` fallback
-///    (works out-of-the-box with zero browser developer flags!)
+/// Performance-optimized design:
+/// - Listens to CoreAudio `kAudioDevicePropertyDeviceIsRunningSomewhere` & workspace activation events
+/// - Spawns ZERO `/usr/bin/osascript` processes when system audio is idle and no YouTube video is tracked
+/// - Only queries browsers actively outputting audio (or the single tracked/frontmost browser)
+/// - Adapts poll interval automatically (2.5s while playing -> 6.0s when paused -> dormant when idle)
 final class YouTubeMonitor {
     struct BrowserSpec {
         let name: String
@@ -41,38 +42,110 @@ final class YouTubeMonitor {
         BrowserSpec(name: "Orion", bundleID: "com.kagi.kagimacOS", audioPrefixes: ["com.kagi.kagimacOS", "com.apple.WebKit"], isChromium: false),
     ]
 
+    private static let supportedBundleIDSet = Set(supportedBrowsers.map(\.bundleID))
+
     var onUpdate: ((YouTubePlaybackState?) -> Void)?
     /// Provided by MediaMonitor so a paused YouTube tab isn't misread as playing while Spotify/Music plays.
     var isDedicatedMusicAppPlaying: (() -> Bool)?
 
     private let queue = DispatchQueue(label: "local.airisland.youtube", qos: .utility)
     private var timer: DispatchSourceTimer?
+    private var currentPollInterval: TimeInterval = 3.0
     private var deniedBundleIDs = Set<String>()
     private var lastReported: YouTubePlaybackState?
     private var lastKnownVideoID: String = ""
     private var syntheticElapsed: Double = 0
     private var lastTickDate = Date()
 
+    // Event-driven CoreAudio & workspace listeners to wake immediately when browser audio starts
+    private var monitoredDeviceID: AudioDeviceID = kAudioObjectUnknown
+    private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
+    private var audioRunningListener: AudioObjectPropertyListenerBlock?
+    private var workspaceObserver: NSObjectProtocol?
+    private var pendingImmediatePoll: DispatchWorkItem?
+
     func start() {
         guard timer == nil else { return }
+        installAudioListeners()
+        installWorkspaceObserver()
+        scheduleTimer(interval: 3.0, initialDelay: 0.8)
+    }
+
+    func stop() {
+        pendingImmediatePoll?.cancel()
+        pendingImmediatePoll = nil
+        timer?.cancel()
+        timer = nil
+        removeAudioListeners()
+        if let obs = workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceObserver = nil
+        }
+    }
+
+    private func scheduleTimer(interval: TimeInterval, initialDelay: TimeInterval? = nil) {
+        if timer != nil && abs(currentPollInterval - interval) < 0.05 && initialDelay == nil {
+            return
+        }
+        currentPollInterval = interval
+        timer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + 0.8, repeating: 2.5)
+        let delay = initialDelay ?? interval
+        t.schedule(deadline: .now() + delay, repeating: interval, leeway: .milliseconds(400))
         t.setEventHandler { [weak self] in
-            self?.poll()
+            self?.poll(force: false)
         }
         timer = t
         t.resume()
     }
 
-    func stop() {
-        timer?.cancel()
-        timer = nil
+    private func triggerImmediatePoll(after delay: TimeInterval = 0.25) {
+        pendingImmediatePoll?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.poll(force: true)
+        }
+        pendingImmediatePoll = work
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    // MARK: - CoreAudio Real-Time Output Detection
+    // MARK: - Event-Driven CoreAudio & Browser Activation Listeners
 
-    /// Checks whether the Mac's default audio output device is actively playing audio right now.
-    private func isSystemAudioOutputRunning() -> Bool {
+    private func installWorkspaceObserver() {
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] note in
+            guard let self,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let bid = app.bundleIdentifier,
+                  Self.supportedBundleIDSet.contains(bid) else {
+                return
+            }
+            // Only wake up immediately if audio is running or we are already tracking a YouTube video
+            if self.lastReported != nil || self.isSystemAudioOutputRunning() {
+                self.triggerImmediatePoll(after: 0.3)
+            }
+        }
+    }
+
+    private func installAudioListeners() {
+        var devAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let devBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.attachRunningListenerToDefaultDevice()
+            self?.triggerImmediatePoll(after: 0.35)
+        }
+        defaultDeviceListener = devBlock
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devAddr, queue, devBlock)
+        attachRunningListenerToDefaultDevice()
+    }
+
+    private func attachRunningListenerToDefaultDevice() {
+        detachRunningListener()
         var devID = kAudioObjectUnknown
         var dSize = UInt32(MemoryLayout<AudioDeviceID>.size)
         var dAddr = AudioObjectPropertyAddress(
@@ -82,7 +155,62 @@ final class YouTubeMonitor {
         )
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &dAddr, 0, nil, &dSize, &devID) == noErr,
               devID != kAudioObjectUnknown else {
-            return false
+            return
+        }
+        monitoredDeviceID = devID
+        var runAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let runBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.triggerImmediatePoll(after: 0.25)
+        }
+        audioRunningListener = runBlock
+        AudioObjectAddPropertyListenerBlock(devID, &runAddr, queue, runBlock)
+    }
+
+    private func detachRunningListener() {
+        if monitoredDeviceID != kAudioObjectUnknown, let block = audioRunningListener {
+            var runAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(monitoredDeviceID, &runAddr, queue, block)
+        }
+        audioRunningListener = nil
+        monitoredDeviceID = kAudioObjectUnknown
+    }
+
+    private func removeAudioListeners() {
+        detachRunningListener()
+        if let block = defaultDeviceListener {
+            var devAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devAddr, queue, block)
+            defaultDeviceListener = nil
+        }
+    }
+
+    // MARK: - CoreAudio Real-Time Output Detection
+
+    private func isSystemAudioOutputRunning() -> Bool {
+        var devID = monitoredDeviceID
+        if devID == kAudioObjectUnknown {
+            var dSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+            var dAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &dAddr, 0, nil, &dSize, &devID) == noErr,
+                  devID != kAudioObjectUnknown else {
+                return false
+            }
         }
 
         var running: UInt32 = 0
@@ -98,7 +226,6 @@ final class YouTubeMonitor {
         return false
     }
 
-    /// Queries CoreAudio process objects for bundle IDs of processes currently outputting audio.
     private func activeAudioBundleIDs() -> Set<String> {
         var result = Set<String>()
         var addr = AudioObjectPropertyAddress(
@@ -143,7 +270,6 @@ final class YouTubeMonitor {
                 result.insert(bid)
             }
 
-            // Also resolve PID -> NSRunningApplication bundleID in case CoreAudio bundleID is empty
             var pidAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioProcessPropertyPID,
                 mScope: kAudioObjectPropertyScopeGlobal,
@@ -170,35 +296,69 @@ final class YouTubeMonitor {
             }
             return false
         }
-        // Fallback when process list is empty: if system audio is running and Spotify/Music isn't playing, browser is playing!
         let dedicatedPlaying = isDedicatedMusicAppPlaying?() ?? false
         return systemAudioRunning && !dedicatedPlaying
     }
 
-    // MARK: - Polling
+    // MARK: - Smart Low-Energy Polling
 
-    private func poll() {
+    private func poll(force: Bool) {
         let now = Date()
         let dt = now.timeIntervalSince(lastTickDate)
         lastTickDate = now
+
+        let systemAudioRunning = isSystemAudioOutputRunning()
+        let dedicatedPlaying = isDedicatedMusicAppPlaying?() ?? false
+
+        // FAST PATH: Zero subprocesses when Mac audio is silent (or dedicated Music/Spotify owns audio)
+        // and we aren't actively displaying a YouTube video!
+        if (!systemAudioRunning || dedicatedPlaying) && lastReported == nil {
+            scheduleTimer(interval: 8.0)
+            return
+        }
+
+        // If a YouTube video was previously playing and system audio just stopped, mark paused immediately
+        // without even needing to spawn osascript on every idle tick (re-verify only at slow 6s cadence).
+        if !force && (!systemAudioRunning || dedicatedPlaying), let prev = lastReported, !prev.isPlaying {
+            let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            if !runningBundleIDs.contains(prev.browserBundleID) {
+                lastReported = nil
+                DispatchQueue.main.async { [weak self] in self?.onUpdate?(nil) }
+                scheduleTimer(interval: 8.0)
+                return
+            }
+            scheduleTimer(interval: 6.0)
+            // Still verify tab exists on the 6s cadence below
+        }
 
         let runningApps = NSWorkspace.shared.runningApplications
         let runningBundleIDs = Set(runningApps.compactMap { $0.bundleIdentifier })
         let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
 
-        let audioBundles = activeAudioBundleIDs()
-        let systemAudioRunning = isSystemAudioOutputRunning()
+        let audioBundles = systemAudioRunning ? activeAudioBundleIDs() : Set<String>()
 
-        // Always inspect running supported browsers (prioritizing browsers outputting audio or frontmost)
+        // Narrow candidate browsers to avoid spawning osascript for unrelated background browsers:
+        // - Any browser actively outputting audio
+        // - The browser currently hosting our tracked YouTube tab
+        // - The frontmost browser (only if system audio is running and dedicated music isn't playing)
+        let trackedBundleID = lastReported?.browserBundleID
         let candidates = Self.supportedBrowsers
-            .filter { runningBundleIDs.contains($0.bundleID) && !deniedBundleIDs.contains($0.bundleID) }
+            .filter { spec in
+                guard runningBundleIDs.contains(spec.bundleID),
+                      !deniedBundleIDs.contains(spec.bundleID) else { return false }
+                let hasAudio = isBrowserOutputtingAudio(spec, activeBundles: audioBundles, systemAudioRunning: systemAudioRunning)
+                if hasAudio { return true }
+                if spec.bundleID == trackedBundleID { return true }
+                if spec.bundleID == frontBundleID && systemAudioRunning && !dedicatedPlaying { return true }
+                return false
+            }
             .sorted { a, b in
                 let aAudio = isBrowserOutputtingAudio(a, activeBundles: audioBundles, systemAudioRunning: systemAudioRunning)
                 let bAudio = isBrowserOutputtingAudio(b, activeBundles: audioBundles, systemAudioRunning: systemAudioRunning)
                 if aAudio != bAudio { return aAudio }
-                if a.bundleID == frontBundleID { return true }
-                if b.bundleID == frontBundleID { return false }
-                return false
+                if a.bundleID == trackedBundleID { return true }
+                if b.bundleID == trackedBundleID { return false }
+                return a.bundleID == frontBundleID
             }
 
         var bestState: YouTubePlaybackState?
@@ -211,6 +371,16 @@ final class YouTubeMonitor {
             }
         }
 
+        // Adapt poll cadence to playback state:
+        // - Actively playing YouTube: 3.0s (smooth elapsed interpolation happens locally in SwiftUI!)
+        // - Paused YouTube tab open: 6.0s
+        // - No YouTube tab: 8.0s (CoreAudio listener wakes us in 0.25s the instant audio starts!)
+        if let state = bestState {
+            scheduleTimer(interval: state.isPlaying ? 3.0 : 6.0)
+        } else {
+            scheduleTimer(interval: 8.0)
+        }
+
         if bestState != lastReported {
             lastReported = bestState
             DispatchQueue.main.async { [weak self] in
@@ -219,7 +389,6 @@ final class YouTubeMonitor {
         }
     }
 
-    /// Runs `/usr/bin/osascript` safely on the background queue (thread-safe & cleanly attributed to AirIsland.app).
     private func runOsaScript(_ source: String) -> (output: String?, denied: Bool) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -262,7 +431,6 @@ final class YouTubeMonitor {
         }
         guard let raw = rawOpt, !raw.isEmpty else { return nil }
 
-        // Format: URL ||| TITLE ||| PLAYING_STATE ("1"/"0"/"?") ||| ELAPSED ||| DURATION ||| CHANNEL
         let fields = raw.components(separatedBy: "|||")
         guard fields.count >= 2 else { return nil }
 
@@ -290,7 +458,7 @@ final class YouTubeMonitor {
         } else if jsElapsed >= 0 {
             syntheticElapsed = jsElapsed
         } else if isPlaying {
-            syntheticElapsed += min(dt, 3.0)
+            syntheticElapsed += min(dt, 4.0)
         }
 
         let cleanTitle = Self.cleanYouTubeTitle(rawTitle)
@@ -317,7 +485,6 @@ final class YouTubeMonitor {
         tell application "\(appName)"
             if (count of windows) is 0 then return ""
             set chosenTab to missing value
-            -- 1. Prefer active tab of front window
             try
                 set t to active tab of front window
                 set u to URL of t
@@ -325,7 +492,6 @@ final class YouTubeMonitor {
                     set chosenTab to t
                 end if
             end try
-            -- 2. Prefer active tab of any other window
             if chosenTab is missing value then
                 repeat with w in windows
                     try
@@ -338,7 +504,6 @@ final class YouTubeMonitor {
                     end try
                 end repeat
             end if
-            -- 3. Fallback to any background YouTube tab
             if chosenTab is missing value then
                 repeat with w in windows
                     repeat with t in tabs of w
@@ -449,7 +614,7 @@ final class YouTubeMonitor {
         if let range = s.range(of: #"^\(\d+\)\s+"#, options: .regularExpression) {
             s.removeSubrange(range)
         }
-        for suffix in [" - YouTube Music", " - YouTube"] {
+        for suffix in [" - YouTube Music", " - YouTube", " — YouTube"] {
             if s.hasSuffix(suffix) {
                 s = String(s.dropLast(suffix.count))
             }
@@ -457,19 +622,22 @@ final class YouTubeMonitor {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Crops 4:3 YouTube `hqdefault.jpg` (480x360) black top/bottom letterbox bars down to clean 16:9 (480x270).
     static func cropToWidescreenIfLetterboxed(_ image: NSImage) -> NSImage {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return image
-        }
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
         let w = cg.width
         let h = cg.height
-        let aspect = Double(w) / max(1.0, Double(h))
-        guard aspect < 1.5 else { return image }
-        let targetH = Int(round(Double(w) * 9.0 / 16.0))
-        guard targetH > 0 && targetH < h else { return image }
-        let yOffset = (h - targetH) / 2
-        let cropRect = CGRect(x: 0, y: yOffset, width: w, height: targetH)
-        guard let cropped = cg.cropping(to: cropRect) else { return image }
-        return NSImage(cgImage: cropped, size: NSSize(width: w, height: targetH))
+        guard w > 0, h > 0 else { return image }
+        let aspect = Double(w) / Double(h)
+        // Standard 4:3 letterboxed thumbnail is ~1.333; crop vertically to 16:9
+        if aspect < 1.5 {
+            let targetH = Int(Double(w) * 9.0 / 16.0)
+            let yOffset = max(0, (h - targetH) / 2)
+            let cropRect = CGRect(x: 0, y: yOffset, width: w, height: min(targetH, h - yOffset))
+            if let cropped = cg.cropping(to: cropRect) {
+                return NSImage(cgImage: cropped, size: NSSize(width: cropRect.width, height: cropRect.height))
+            }
+        }
+        return image
     }
 }
