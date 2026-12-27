@@ -6,8 +6,12 @@ import SwiftUI
 /// (and optional detached mitosis pill) and accepts file drags directly onto the MacBook Air notch.
 final class IslandHostingView<Content: View>: NSHostingView<Content> {
     var visibleIslandRectsProvider: (() -> [CGRect])?
+    var isRepositionModeProvider: (() -> Bool)?
+    var onRepositionDragDelta: ((CGFloat, CGFloat) -> Void)?
     var onDragStateChanged: ((Bool) -> Void)?
     var onFilesDropped: (([URL]) -> Void)?
+
+    private var dragStartMouse: NSPoint?
 
     @MainActor @preconcurrency required init(rootView: Content) {
         super.init(rootView: rootView)
@@ -23,9 +27,42 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             return super.hitTest(point)
         }
         if rects.contains(where: { $0.contains(point) }) {
+            if isRepositionModeProvider?() == true {
+                return self
+            }
             return super.hitTest(point)
         }
         return nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if isRepositionModeProvider?() == true {
+            dragStartMouse = NSEvent.mouseLocation
+            NSCursor.closedHand.push()
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if isRepositionModeProvider?() == true, let last = dragStartMouse {
+            let cur = NSEvent.mouseLocation
+            let dx = cur.x - last.x
+            let dy = cur.y - last.y
+            dragStartMouse = cur
+            onRepositionDragDelta?(dx, dy)
+            return
+        }
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragStartMouse != nil {
+            dragStartMouse = nil
+            NSCursor.pop()
+            return
+        }
+        super.mouseUp(with: event)
     }
 
     // MARK: - NSDraggingDestination
@@ -70,6 +107,7 @@ final class IslandWindowController: NSObject {
     private var panel: IslandPanel!
     private var hostingView: IslandHostingView<IslandView>!
     private var statusItem: NSStatusItem?
+    private lazy var positionSizeController = PositionSizeWindowController(viewModel: viewModel)
 
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -122,7 +160,9 @@ final class IslandWindowController: NSObject {
         // Start completely click-through so transparent canvas NEVER blocks browser clicks below!
         p.ignoresMouseEvents = true
 
-        let rootView = IslandView(vm: viewModel)
+        let rootView = IslandView(vm: viewModel) { [weak self] in
+            self?.menuOpenPositionSize()
+        }
         let hv = IslandHostingView(rootView: rootView)
         hv.frame = NSRect(origin: .zero, size: canvas)
         hv.wantsLayer = true
@@ -131,6 +171,15 @@ final class IslandWindowController: NSObject {
         hv.visibleIslandRectsProvider = { [weak self] in
             guard let self else { return [] }
             return self.visibleIslandRectsInView()
+        }
+        hv.isRepositionModeProvider = { [weak self] in
+            self?.viewModel.isRepositionMode == true
+        }
+        hv.onRepositionDragDelta = { [weak self] dx, dy in
+            guard let self else { return }
+            self.viewModel.offsetX += dx
+            // Clamp top edge so island can't be dragged off the top of the screen
+            self.viewModel.offsetY = min(0, self.viewModel.offsetY + dy)
         }
         hv.onDragStateChanged = { [weak self] active in
             DispatchQueue.main.async {
@@ -175,6 +224,33 @@ final class IslandWindowController: NSObject {
                 self?.hoverToOpenMenuItem?.state = enabled ? .on : .off
             }
             .store(in: &cancellables)
+
+        // Update panel frame live whenever custom position, scale, or reposition mode changes
+        Publishers.CombineLatest3(viewModel.$offsetX, viewModel.$offsetY, viewModel.$islandScale)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _, _ in
+                self?.applyPanelGeometry()
+            }
+            .store(in: &cancellables)
+
+        viewModel.$isRepositionMode
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncMousePassthrough()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func applyPanelGeometry() {
+        let canvas = viewModel.canvasSize
+        let frame = panelFrame(for: viewModel.geometry, canvas: canvas)
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
+        if hostingView.frame.size != canvas {
+            hostingView.frame = NSRect(origin: .zero, size: canvas)
+        }
+        syncMousePassthrough()
     }
 
     private func syncMousePassthrough() {
@@ -187,29 +263,32 @@ final class IslandWindowController: NSObject {
     }
 
     private func panelFrame(for geom: NotchGeometry, canvas: CGSize) -> CGRect {
-        let x = round(geom.notchRect.midX - canvas.width / 2)
-        let y = round(geom.screenFrame.maxY - canvas.height)
+        let x = round(geom.notchRect.midX - canvas.width / 2 + viewModel.offsetX)
+        let y = round(geom.screenFrame.maxY - canvas.height + viewModel.offsetY)
         return CGRect(x: x, y: y, width: canvas.width, height: canvas.height)
     }
 
     func repositionPanel() {
         viewModel.updateGeometry()
-        let frame = panelFrame(for: viewModel.geometry, canvas: viewModel.canvasSize)
-        panel.setFrame(frame, display: true)
+        applyPanelGeometry()
     }
 
-    /// Returns exact active visible rects (main island + detached mitosis pill if visible) in hostingView coordinates.
+    /// Returns exact active visible rects (scaled cleanly from top-center) in hostingView coordinates.
     private func visibleIslandRectsInView() -> [CGRect] {
         let canvas = viewModel.canvasSize
+        let scale = viewModel.islandScale
         let sz = viewModel.currentSize
-        let x = (canvas.width - sz.width) / 2
-        let y = canvas.height - sz.height
+        let scaledW = sz.width * scale
+        let scaledH = sz.height * scale
+        let x = (canvas.width - scaledW) / 2
+        let y = canvas.height - scaledH
 
-        var rects = [CGRect(x: x, y: y, width: sz.width, height: sz.height)]
+        var rects = [CGRect(x: x, y: y, width: scaledW, height: scaledH)]
 
         if viewModel.showsMitosisAdjunct {
-            let d = IslandViewModel.adjunctPillDiameter
-            let ax = canvas.width / 2 + sz.width / 2 + IslandViewModel.adjunctGap
+            let d = IslandViewModel.adjunctPillDiameter * scale
+            let gap = IslandViewModel.adjunctGap * scale
+            let ax = canvas.width / 2 + scaledW / 2 + gap
             let ay = canvas.height - d
             rects.append(CGRect(x: ax, y: ay, width: d, height: d))
         }
@@ -285,6 +364,9 @@ final class IslandWindowController: NSObject {
         menu.addItem(NSMenuItem(title: "Preview Charging Pill", action: #selector(menuPreviewCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Preview Audio Output Pill", action: #selector(menuPreviewAudio), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Position & Size…", action: #selector(menuOpenPositionSize), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Reset to Default", action: #selector(menuResetToDefault), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
         let hoverItem = NSMenuItem(title: "Hover to Open Island", action: #selector(menuToggleHoverToOpen), keyEquivalent: "")
         hoverItem.state = viewModel.hoverToExpand ? .on : .off
         menu.addItem(hoverItem)
@@ -326,6 +408,15 @@ final class IslandWindowController: NSObject {
             try? FileManager.default.removeItem(at: url)
         }
         launchAtLoginMenuItem?.state = isLaunchAtLoginEnabled() ? .on : .off
+    }
+
+    @objc private func menuOpenPositionSize() {
+        positionSizeController.show()
+    }
+
+    @objc private func menuResetToDefault() {
+        viewModel.resetPositionAndSize()
+        repositionPanel()
     }
 
     @objc private func menuToggleHoverToOpen() {
