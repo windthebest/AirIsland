@@ -352,7 +352,7 @@ final class LiveTimerManager: ObservableObject {
 
     private func scheduleTick() {
         tickTimer?.invalidate()
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.isRunning else { return }
             if self.remainingSeconds > 1 {
                 self.remainingSeconds -= 1
@@ -363,6 +363,8 @@ final class LiveTimerManager: ObservableObject {
                 self.onTimerFinished?(finishedLabel)
             }
         }
+        t.tolerance = 0.15
+        tickTimer = t
     }
 }
 
@@ -371,11 +373,19 @@ final class LiveTimerManager: ObservableObject {
 struct ShelfItem: Identifiable, Equatable {
     let id = UUID()
     let url: URL
-    var name: String { url.lastPathComponent }
-    var icon: NSImage {
+    let name: String
+    let icon: NSImage
+
+    init(url: URL) {
+        self.url = url
+        self.name = url.lastPathComponent
         let img = NSWorkspace.shared.icon(forFile: url.path)
         img.size = NSSize(width: 32, height: 32)
-        return img
+        self.icon = img
+    }
+
+    static func == (lhs: ShelfItem, rhs: ShelfItem) -> Bool {
+        lhs.id == rhs.id && lhs.url == rhs.url
     }
 }
 
