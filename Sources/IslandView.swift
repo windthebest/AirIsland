@@ -797,6 +797,7 @@ struct IslandView: View {
                 // Center: Authentic Apple Media Controls
                 HStack(spacing: 28) {
                     Button {
+                        vm.noteUserInteraction()
                         vm.triggerHaptic(.generic)
                         vm.media.previousTrack()
                     } label: {
@@ -807,6 +808,7 @@ struct IslandView: View {
                     .buttonStyle(IslandBounceButtonStyle())
 
                     Button {
+                        vm.noteUserInteraction()
                         vm.triggerHaptic(.alignment)
                         vm.media.togglePlayPause()
                     } label: {
@@ -818,6 +820,7 @@ struct IslandView: View {
                     .buttonStyle(IslandBounceButtonStyle())
 
                     Button {
+                        vm.noteUserInteraction()
                         vm.triggerHaptic(.generic)
                         vm.media.nextTrack()
                     } label: {
