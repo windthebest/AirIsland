@@ -68,6 +68,9 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     // MARK: - NSDraggingDestination
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) else {
+            return []
+        }
         onDragStateChanged?(true)
         return .copy
     }
@@ -327,21 +330,13 @@ final class IslandWindowController: NSObject {
 
         // Dynamically toggle WindowServer-level click-through:
         // ONLY capture mouse events while the pointer is actually inside the visible island silhouette
-        // (or while an active file drag is targeting the notch).
+        // (or while a real NSDraggingDestination file drag is targeting the notch).
         let shouldCapture = inside || viewModel.isDragTargeted
         if panel.ignoresMouseEvents == shouldCapture {
             panel.ignoresMouseEvents = !shouldCapture
         }
 
         viewModel.setHovering(inside)
-
-        if event.type == .leftMouseDragged && inside && !viewModel.isDragTargeted {
-            let pb = NSPasteboard(name: .drag)
-            if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
-                panel.ignoresMouseEvents = false
-                viewModel.handleDragHover(active: true)
-            }
-        }
     }
 
     // MARK: - Subtle Menu Bar Control
