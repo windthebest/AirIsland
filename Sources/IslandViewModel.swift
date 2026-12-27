@@ -59,6 +59,7 @@ final class IslandViewModel: ObservableObject {
     private var hoverCollapseWork: DispatchWorkItem?
     private var isPinnedExpanded = false
     private var lastArtworkID: ObjectIdentifier?
+    private var lastInteractionDate: Date = .distantPast
 
     // CenterHUD constants extracted from MenuBarAgent (`0x1005feea0`: 408pt expanded width, 37pt compact height)
     static let expandedWidth: CGFloat = 408
@@ -79,10 +80,8 @@ final class IslandViewModel: ObservableObject {
     var expandedHeight: CGFloat {
         switch expandedKind {
         case .media:
-            if media.track.isEmpty {
-                return 162
-            }
-            return showInlineVolume ? 204 : 186
+            // Keep consistent height so transport buttons never jump out from under the cursor during skips
+            return showInlineVolume ? 210 : 186
         case .timer:
             return 134
         case .shelf:
@@ -253,7 +252,14 @@ final class IslandViewModel: ObservableObject {
         }
     }
 
+    func noteUserInteraction() {
+        lastInteractionDate = Date()
+        hoverCollapseWork?.cancel()
+    }
+
     func collapse(force: Bool = false) {
+        // Protect against accidental collapse while rapidly clicking skip/transport buttons
+        if !force && Date().timeIntervalSince(lastInteractionDate) < 0.9 { return }
         hoverExpandWork?.cancel()
         hoverCollapseWork?.cancel()
         if isPinnedExpanded && !force { return }
