@@ -60,7 +60,8 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 }
 
 final class IslandPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    // Never steal key/focus from Chrome or any foreground app
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
@@ -75,6 +76,7 @@ final class IslandWindowController: NSObject {
     private var globalClickMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var launchAtLoginMenuItem: NSMenuItem?
+    private var cancellables = Set<AnyCancellable>()
 
     private static let launchAgentLabel = "local.airisland.app"
     private static var launchAgentURL: URL {
@@ -116,7 +118,8 @@ final class IslandWindowController: NSObject {
         p.isMovableByWindowBackground = false
         p.hidesOnDeactivate = false
         p.acceptsMouseMovedEvents = true
-        p.ignoresMouseEvents = false
+        // Start completely click-through so transparent canvas NEVER blocks browser clicks below!
+        p.ignoresMouseEvents = true
 
         let rootView = IslandView(vm: viewModel)
         let hv = IslandHostingView(rootView: rootView)
@@ -155,6 +158,23 @@ final class IslandWindowController: NSObject {
         ) { [weak self] _ in
             self?.repositionPanel()
         }
+
+        // Re-sync WindowServer click-through whenever mode or drag state changes
+        Publishers.CombineLatest(viewModel.$mode, viewModel.$isDragTargeted)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in
+                self?.syncMousePassthrough()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func syncMousePassthrough() {
+        let mouse = NSEvent.mouseLocation
+        let inside = visibleIslandRectsOnScreen().contains(where: { $0.contains(mouse) })
+        let shouldCapture = inside || viewModel.isDragTargeted
+        if panel.ignoresMouseEvents == shouldCapture {
+            panel.ignoresMouseEvents = !shouldCapture
+        }
     }
 
     private func panelFrame(for geom: NotchGeometry, canvas: CGSize) -> CGRect {
@@ -169,21 +189,20 @@ final class IslandWindowController: NSObject {
         panel.setFrame(frame, display: true)
     }
 
-    /// Returns active visible rects (main island + detached mitosis pill if visible) in hostingView coordinates.
+    /// Returns exact active visible rects (main island + detached mitosis pill if visible) in hostingView coordinates.
     private func visibleIslandRectsInView() -> [CGRect] {
         let canvas = viewModel.canvasSize
         let sz = viewModel.currentSize
         let x = (canvas.width - sz.width) / 2
         let y = canvas.height - sz.height
-        let pad: CGFloat = viewModel.mode == .expanded ? 6 : 2
 
-        var rects = [CGRect(x: x - pad, y: y - pad, width: sz.width + pad * 2, height: sz.height + pad)]
+        var rects = [CGRect(x: x, y: y, width: sz.width, height: sz.height)]
 
         if viewModel.showsMitosisAdjunct {
             let d = IslandViewModel.adjunctPillDiameter
             let ax = canvas.width / 2 + sz.width / 2 + IslandViewModel.adjunctGap
             let ay = canvas.height - d
-            rects.append(CGRect(x: ax - 2, y: ay - 2, width: d + 4, height: d + 4))
+            rects.append(CGRect(x: ax, y: ay, width: d, height: d))
         }
         return rects
     }
@@ -215,11 +234,21 @@ final class IslandWindowController: NSObject {
     private func handlePointerMove(event: NSEvent) {
         let mouse = NSEvent.mouseLocation
         let inside = visibleIslandRectsOnScreen().contains(where: { $0.contains(mouse) })
+
+        // Dynamically toggle WindowServer-level click-through:
+        // ONLY capture mouse events while the pointer is actually inside the visible island silhouette
+        // (or while an active file drag is targeting the notch).
+        let shouldCapture = inside || viewModel.isDragTargeted
+        if panel.ignoresMouseEvents == shouldCapture {
+            panel.ignoresMouseEvents = !shouldCapture
+        }
+
         viewModel.setHovering(inside)
 
         if event.type == .leftMouseDragged && inside && !viewModel.isDragTargeted {
             let pb = NSPasteboard(name: .drag)
             if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
+                panel.ignoresMouseEvents = false
                 viewModel.handleDragHover(active: true)
             }
         }
