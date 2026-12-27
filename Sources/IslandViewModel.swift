@@ -59,6 +59,23 @@ final class IslandViewModel: ObservableObject {
         didSet { UserDefaults.standard.set(enableHaptics, forKey: "AirIsland.enableHaptics") }
     }
 
+    // Custom position & scale persisted across launches
+    @Published var offsetX: CGFloat {
+        didSet { UserDefaults.standard.set(Double(offsetX), forKey: "AirIsland.offsetX") }
+    }
+    @Published var offsetY: CGFloat {
+        didSet { UserDefaults.standard.set(Double(offsetY), forKey: "AirIsland.offsetY") }
+    }
+    @Published var islandScale: CGFloat {
+        didSet { UserDefaults.standard.set(Double(islandScale), forKey: "AirIsland.islandScale") }
+    }
+    @Published var isRepositionMode: Bool = false
+
+    /// Automatically switches from notch-fused silhouette to floating rounded pill when moved away from the notch.
+    var isFloatingDetached: Bool {
+        abs(offsetX) > 4 || offsetY < -3
+    }
+
     // Subsystems
     let media = MediaMonitor()
     let battery = BatteryMonitor()
@@ -132,7 +149,8 @@ final class IslandViewModel: ObservableObject {
     }
 
     var canvasSize: CGSize {
-        CGSize(width: 520, height: 270)
+        let s = max(1.0, islandScale)
+        return CGSize(width: ceil(520 * s), height: ceil(270 * s))
     }
 
     init() {
@@ -140,8 +158,21 @@ final class IslandViewModel: ObservableObject {
         self.hoverToExpand = ud.object(forKey: "AirIsland.hoverToExpand") as? Bool ?? false
         self.showVolumeHUD = ud.object(forKey: "AirIsland.showVolumeHUD") as? Bool ?? true
         self.enableHaptics = ud.object(forKey: "AirIsland.enableHaptics") as? Bool ?? true
+        self.offsetX = CGFloat(ud.double(forKey: "AirIsland.offsetX"))
+        self.offsetY = CGFloat(ud.double(forKey: "AirIsland.offsetY"))
+        let savedScale = ud.object(forKey: "AirIsland.islandScale") as? Double ?? 1.0
+        self.islandScale = CGFloat(min(1.40, max(0.75, savedScale)))
         self.geometry = NotchGeometry.detect()
         wireMonitors()
+    }
+
+    func resetPositionAndSize() {
+        withAnimation(CenterHUDSpring.expand) {
+            offsetX = 0
+            offsetY = 0
+            islandScale = 1.0
+            isRepositionMode = false
+        }
     }
 
     private func wireMonitors() {
