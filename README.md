@@ -12,7 +12,7 @@ No Electron, no third-party dependencies, and no SIP modifications required.
 
 - **Notch-Fused Silhouette:** Dynamically reads `NSScreen.auxiliaryTopLeftArea` and `NSScreen.auxiliaryTopRightArea` to lock flush onto your physical notch across display scaling changes, with smooth cubic Bezier top shoulders, continuous bottom corners, a `0.5 pt` specular rim keyline, and full click-through outside the visible island.
 - **Cross-Blur-Fade Morphs & Spring Physics:** Fluid damped spring animations (`response: 0.42`, `dampingFraction: 0.78`) with blur + opacity + scale transitions between Idle, Compact, Alert, and Expanded states.
-- **Now Playing Live Activity:** Displays album artwork, track/artist info, scrubber progress, dynamic album-art color extraction, a 6-bar animated waveform, and universal Play/Pause/Prev/Next transport controls (Apple Music, Spotify, and `MediaRemote`).
+- **Now Playing & YouTube Video Live Activity:** Displays album artwork or 16:9 YouTube video thumbnails, track/video titles, artist/channel names, scrubber progress, dynamic artwork color extraction, a 6-bar animated waveform, and universal Play/Pause/Prev/Next controls for **Apple Music**, **Spotify**, and **YouTube / YouTube Music** across Safari, Chrome, Arc, Brave, Edge, Vivaldi, Opera, and Orion.
 - **Mitosis Detached Adjunct Pill:** When both media playback and a timer (or held shelf files) are active while collapsed, a detached circular pill splits off to the right of the island with a live progress ring.
 - **Live System Alerts:**
   - **Charging & Low Battery** pills with an Apple-style drawn battery glyph via IOKit (`IOPSCopyPowerSourcesInfo`).
