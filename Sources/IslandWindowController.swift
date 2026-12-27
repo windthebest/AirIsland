@@ -225,7 +225,9 @@ final class IslandWindowController: NSObject {
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self, self.viewModel.mode == .expanded else { return }
             let loc = NSEvent.mouseLocation
-            if !self.visibleIslandRectsOnScreen().contains(where: { $0.contains(loc) }) {
+            // Only collapse on clicks clearly outside the expanded island (never on rapid button clicks inside it)
+            let expandedBounds = self.visibleIslandRectsOnScreen().map { $0.insetBy(dx: -8, dy: -8) }
+            if !expandedBounds.contains(where: { $0.contains(loc) }) {
                 self.viewModel.collapse(force: true)
             }
         }
