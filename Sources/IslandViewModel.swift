@@ -48,10 +48,16 @@ final class IslandViewModel: ObservableObject {
     @Published var elasticScaleX: CGFloat = 1.0
     @Published var elasticScaleY: CGFloat = 1.0
 
-    // Preferences (configured quietly in menu bar / right-click)
-    @Published var hoverToExpand: Bool = false   // Apple hardware default: magnetic hover swell, click to expand!
-    @Published var showVolumeHUD: Bool = true
-    @Published var enableHaptics: Bool = true
+    // Preferences persisted across launches (configured in menu bar / right-click)
+    @Published var hoverToExpand: Bool {
+        didSet { UserDefaults.standard.set(hoverToExpand, forKey: "AirIsland.hoverToExpand") }
+    }
+    @Published var showVolumeHUD: Bool {
+        didSet { UserDefaults.standard.set(showVolumeHUD, forKey: "AirIsland.showVolumeHUD") }
+    }
+    @Published var enableHaptics: Bool {
+        didSet { UserDefaults.standard.set(enableHaptics, forKey: "AirIsland.enableHaptics") }
+    }
 
     // Subsystems
     let media = MediaMonitor()
@@ -130,6 +136,10 @@ final class IslandViewModel: ObservableObject {
     }
 
     init() {
+        let ud = UserDefaults.standard
+        self.hoverToExpand = ud.object(forKey: "AirIsland.hoverToExpand") as? Bool ?? false
+        self.showVolumeHUD = ud.object(forKey: "AirIsland.showVolumeHUD") as? Bool ?? true
+        self.enableHaptics = ud.object(forKey: "AirIsland.enableHaptics") as? Bool ?? true
         self.geometry = NotchGeometry.detect()
         wireMonitors()
     }
