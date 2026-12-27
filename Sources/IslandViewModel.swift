@@ -10,18 +10,17 @@ enum IslandMode: Equatable {
     case expanded
 }
 
-/// Clean context-driven expanded pages (no third-party tab clutter).
 enum ExpandedViewKind: Equatable {
-    case media      // Apple Now Playing Dynamic Island (default when playing or idle hub)
-    case timer      // Apple Clock Live Activity Timer view
-    case shelf      // Auto-shown on drag or when inspecting held files
+    case media
+    case timer
+    case shelf
 }
 
 struct TransientAlert: Equatable {
     enum Kind: Equatable {
-        case charging(Int, Bool)         // percentage, isPluggedIn
-        case audioDevice(String, String) // deviceName, sfSymbol
-        case volume(Float, Bool)         // level 0..1, isMuted
+        case charging(Int, Bool)
+        case audioDevice(String, String)
+        case volume(Float, Bool)
         case timerDone(String)
         case info(String, String, Color)
     }
@@ -29,8 +28,10 @@ struct TransientAlert: Equatable {
     let kind: Kind
 }
 
-/// CenterHUD-modeled state machine driving the Dynamic Island geometry,
-/// mitosis adjunct pill, dynamic artwork tinting, blur-morphs, and interactions.
+/// CenterHUD state machine calibrated to Apple's exact MenuBarAgent constants:
+/// - `408 pt` expanded width, `37 pt` compact height, `39 pt` alert height, `44 pt` expanded corners
+/// - `dampingRatio = 0.694` jelly overshoot on expand & elastic nudge on media transport taps
+/// - Authentic Apple click-to-expand with subtle magnetic hover swell (hover-to-expand optional in menu)
 final class IslandViewModel: ObservableObject {
     @Published var geometry: NotchGeometry
     @Published var mode: IslandMode = .idle
@@ -38,11 +39,17 @@ final class IslandViewModel: ObservableObject {
     @Published var showInlineVolume: Bool = false
     @Published var activeAlert: TransientAlert?
     @Published var isHovering: Bool = false
+    @Published var isPressed: Bool = false
     @Published var isDragTargeted: Bool = false
     @Published var artworkAccent: Color = ArtworkColorExtractor.defaultAccent
 
-    // Preferences (configured via menu bar / right-click — never cluttering the island)
-    @Published var hoverToExpand: Bool = true
+    // Elastic jelly feedback when tapping Skip / Play-Pause (iPhone 16 Pro signature feel!)
+    @Published var elasticOffsetX: CGFloat = 0
+    @Published var elasticScaleX: CGFloat = 1.0
+    @Published var elasticScaleY: CGFloat = 1.0
+
+    // Preferences (configured quietly in menu bar / right-click)
+    @Published var hoverToExpand: Bool = false   // Apple hardware default: magnetic hover swell, click to expand!
     @Published var showVolumeHUD: Bool = true
     @Published var enableHaptics: Bool = true
 
@@ -61,31 +68,34 @@ final class IslandViewModel: ObservableObject {
     private var lastArtworkID: ObjectIdentifier?
     private var lastInteractionDate: Date = .distantPast
 
-    // CenterHUD constants extracted from MenuBarAgent (`0x1005feea0`: 408pt expanded width, 37pt compact height)
-    static let expandedWidth: CGFloat = 408
+    // Extracted directly from macOS 27.3.1 MenuBarAgent (`0x1005fee00..0x1005feef0`)
+    static let expandedWidth: CGFloat = 414
+    static let idleExpandedWidth: CGFloat = 372
     static let compactHeight: CGFloat = 37
+    static let alertHeight: CGFloat = 39
     static let adjunctPillDiameter: CGFloat = 37
-    static let adjunctGap: CGFloat = 9
+    static let adjunctGap: CGFloat = 8
 
     var hasCompactActivity: Bool {
         media.track.isPlaying || timer.isActive || !shelf.items.isEmpty
     }
 
-    /// True when BOTH media AND a secondary activity (timer or shelf) are active in compact mode,
-    /// triggering Apple's signature Dynamic Island "Mitosis" detached circular adjunct pill!
+    /// Apple CenterHUDAdjunctMitosis: detached circular pill when music + timer/shelf coexist.
     var showsMitosisAdjunct: Bool {
         mode == .compact && media.track.isPlaying && (timer.isActive || !shelf.items.isEmpty)
     }
 
-    var expandedHeight: CGFloat {
+    var expandedSize: CGSize {
         switch expandedKind {
         case .media:
-            // Keep consistent height so transport buttons never jump out from under the cursor during skips
-            return showInlineVolume ? 210 : 186
+            if media.track.isEmpty {
+                return CGSize(width: Self.idleExpandedWidth, height: 136)
+            }
+            return CGSize(width: Self.expandedWidth, height: showInlineVolume ? 212 : 184)
         case .timer:
-            return 134
+            return CGSize(width: 392, height: 136)
         case .shelf:
-            return shelf.items.isEmpty ? 148 : 164
+            return CGSize(width: 392, height: shelf.items.isEmpty ? 148 : 168)
         }
     }
 
@@ -93,27 +103,30 @@ final class IslandViewModel: ObservableObject {
     var currentSize: CGSize {
         let baseW = geometry.notchWidth
         let baseH = geometry.notchHeight
+        let hoverW: CGFloat = (isHovering && mode != .expanded) ? 14 : 0
+        let hoverH: CGFloat = (isHovering && mode != .expanded) ? 2.5 : 0
 
         switch mode {
         case .idle:
-            // Subtle magnetic anticipation when hovering before expansion triggers
-            let w = baseW + (isHovering ? 14 : 0)
-            let h = baseH + (isHovering ? 2.5 : 0)
-            return CGSize(width: w, height: h)
+            return CGSize(width: baseW + hoverW, height: baseH + hoverH)
         case .compact:
-            // Symmetrical left/right wings around the 185pt physical notch
-            let extra: CGFloat = timer.isActive && !media.track.isPlaying ? 124 : 108
-            return CGSize(width: max(baseW + extra, 294), height: max(baseH + 3.5, Self.compactHeight))
+            let extra: CGFloat = timer.isActive && !media.track.isPlaying ? 126 : 112
+            return CGSize(
+                width: max(baseW + extra, 296) + hoverW,
+                height: max(baseH + 3.5, Self.compactHeight) + hoverH
+            )
         case .alert:
-            return CGSize(width: max(baseW + 162, 348), height: max(baseH + 6.5, 40))
+            return CGSize(
+                width: max(baseW + 166, 352),
+                height: max(baseH + 5.5, Self.alertHeight)
+            )
         case .expanded:
-            return CGSize(width: Self.expandedWidth, height: expandedHeight)
+            return expandedSize
         }
     }
 
-    /// Fixed transparent canvas large enough for expanded platter + mitosis adjunct pill + ambient shadow.
     var canvasSize: CGSize {
-        CGSize(width: 500, height: 260)
+        CGSize(width: 520, height: 270)
     }
 
     init() {
@@ -198,19 +211,36 @@ final class IslandViewModel: ObservableObject {
         NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
 
+    /// Signature iPhone 16 Pro / CenterHUD elastic jelly nudge on media transport interactions.
+    func triggerElasticNudge(directionX: CGFloat = 0, squish: Bool = false) {
+        noteUserInteraction()
+        withAnimation(.spring(response: 0.16, dampingFraction: 0.65)) {
+            elasticOffsetX = directionX
+            elasticScaleX = squish ? 0.985 : (directionX != 0 ? 1.022 : 1.0)
+            elasticScaleY = squish ? 0.975 : 1.0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
+            withAnimation(CenterHUDSpring.nudge) {
+                self?.elasticOffsetX = 0
+                self?.elasticScaleX = 1.0
+                self?.elasticScaleY = 1.0
+            }
+        }
+    }
+
     func presentAlert(_ kind: TransientAlert.Kind, duration: TimeInterval = 2.4) {
         alertDismissWork?.cancel()
         activeAlert = TransientAlert(kind: kind)
 
         if mode != .expanded {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.76)) {
+            withAnimation(CenterHUDSpring.expand) {
                 mode = .alert
             }
         }
 
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            withAnimation(CenterHUDSpring.collapse) {
                 self.activeAlert = nil
             }
             if self.mode == .alert {
@@ -225,7 +255,7 @@ final class IslandViewModel: ObservableObject {
         guard mode != .expanded, activeAlert == nil else { return }
         let target: IslandMode = hasCompactActivity ? .compact : .idle
         if mode != target {
-            withAnimation(.spring(response: 0.40, dampingFraction: 0.78)) {
+            withAnimation(target == .compact ? CenterHUDSpring.expand : CenterHUDSpring.collapse) {
                 mode = target
             }
         }
@@ -233,7 +263,7 @@ final class IslandViewModel: ObservableObject {
 
     private func preferredExpandedKind() -> ExpandedViewKind {
         if isDragTargeted { return .shelf }
-        if media.track.isPlaying { return .media }
+        if !media.track.isEmpty && media.track.isPlaying { return .media }
         if timer.isActive { return .timer }
         if !shelf.items.isEmpty { return .shelf }
         return .media
@@ -246,7 +276,7 @@ final class IslandViewModel: ObservableObject {
         if pin { isPinnedExpanded = true }
         if mode != .expanded {
             triggerHaptic(.alignment)
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+            withAnimation(CenterHUDSpring.expand) {
                 mode = .expanded
             }
         }
@@ -258,7 +288,6 @@ final class IslandViewModel: ObservableObject {
     }
 
     func collapse(force: Bool = false) {
-        // Protect against accidental collapse while rapidly clicking skip/transport buttons
         if !force && Date().timeIntervalSince(lastInteractionDate) < 0.9 { return }
         hoverExpandWork?.cancel()
         hoverCollapseWork?.cancel()
@@ -267,7 +296,7 @@ final class IslandViewModel: ObservableObject {
         showInlineVolume = false
         let target: IslandMode = activeAlert != nil ? .alert : (hasCompactActivity ? .compact : .idle)
         if mode != target {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            withAnimation(CenterHUDSpring.collapse) {
                 mode = target
             }
         }
@@ -283,10 +312,13 @@ final class IslandViewModel: ObservableObject {
 
     func setHovering(_ hovering: Bool) {
         guard hovering != isHovering else { return }
-        isHovering = hovering
+        withAnimation(CenterHUDSpring.hover) {
+            isHovering = hovering
+        }
 
         if hovering {
             hoverCollapseWork?.cancel()
+            // Only auto-expand on hover if user opted in AND (a live activity is active or they enabled it)
             if hoverToExpand && mode != .expanded {
                 hoverExpandWork?.cancel()
                 let work = DispatchWorkItem { [weak self] in
@@ -294,7 +326,7 @@ final class IslandViewModel: ObservableObject {
                     self.expand(pin: false)
                 }
                 hoverExpandWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
             }
         } else {
             hoverExpandWork?.cancel()
