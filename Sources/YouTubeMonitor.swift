@@ -15,13 +15,13 @@ struct YouTubePlaybackState: Equatable {
     var isMusic: Bool
 }
 
-/// Detects YouTube videos (youtube.com/watch, /shorts, /live, music.youtube.com) playing in
+/// Detects YouTube videos (youtube.com/watch, /shorts, /live, music.youtube.com) in
 /// Safari, Google Chrome, Arc, Brave, Edge, Vivaldi, Opera, and Orion.
 ///
-/// Combines:
-/// 1. CoreAudio process-output monitoring (zero-permission real-time browser audio detection)
-/// 2. Lightweight background AppleScript tab URL/title inspection (with optional JS video-time read if enabled)
-/// 3. Public YouTube oEmbed metadata (clean title + channel name) & 16:9 cropped `i.ytimg.com` thumbnails
+/// Uses thread-safe `/usr/bin/osascript` polling for running browsers combined with:
+/// 1. Direct `<video>` DOM inspection when "Allow JavaScript from Apple Events" is enabled
+/// 2. CoreAudio per-process output check + default audio output `IsRunningSomewhere` fallback
+///    (works out-of-the-box with zero browser developer flags!)
 final class YouTubeMonitor {
     struct BrowserSpec {
         let name: String
@@ -31,8 +31,8 @@ final class YouTubeMonitor {
     }
 
     static let supportedBrowsers: [BrowserSpec] = [
-        BrowserSpec(name: "Safari", bundleID: "com.apple.Safari", audioPrefixes: ["com.apple.Safari", "com.apple.WebKit"], isChromium: false),
         BrowserSpec(name: "Google Chrome", bundleID: "com.google.Chrome", audioPrefixes: ["com.google.Chrome"], isChromium: true),
+        BrowserSpec(name: "Safari", bundleID: "com.apple.Safari", audioPrefixes: ["com.apple.Safari", "com.apple.WebKit"], isChromium: false),
         BrowserSpec(name: "Arc", bundleID: "company.thebrowser.Browser", audioPrefixes: ["company.thebrowser.Browser"], isChromium: true),
         BrowserSpec(name: "Brave Browser", bundleID: "com.brave.Browser", audioPrefixes: ["com.brave.Browser"], isChromium: true),
         BrowserSpec(name: "Microsoft Edge", bundleID: "com.microsoft.edgemac", audioPrefixes: ["com.microsoft.edgemac"], isChromium: true),
@@ -42,6 +42,8 @@ final class YouTubeMonitor {
     ]
 
     var onUpdate: ((YouTubePlaybackState?) -> Void)?
+    /// Provided by MediaMonitor so a paused YouTube tab isn't misread as playing while Spotify/Music plays.
+    var isDedicatedMusicAppPlaying: (() -> Bool)?
 
     private let queue = DispatchQueue(label: "local.airisland.youtube", qos: .utility)
     private var timer: DispatchSourceTimer?
@@ -54,7 +56,7 @@ final class YouTubeMonitor {
     func start() {
         guard timer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + 0.8, repeating: 1.5)
+        t.schedule(deadline: .now() + 0.5, repeating: 1.2)
         t.setEventHandler { [weak self] in
             self?.poll()
         }
@@ -67,7 +69,36 @@ final class YouTubeMonitor {
         timer = nil
     }
 
-    /// Queries macOS CoreAudio for bundle IDs of processes actively outputting audio right now.
+    // MARK: - CoreAudio Real-Time Output Detection
+
+    /// Checks whether the Mac's default audio output device is actively playing audio right now.
+    private func isSystemAudioOutputRunning() -> Bool {
+        var devID = kAudioObjectUnknown
+        var dSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var dAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &dAddr, 0, nil, &dSize, &devID) == noErr,
+              devID != kAudioObjectUnknown else {
+            return false
+        }
+
+        var running: UInt32 = 0
+        var rSize = UInt32(MemoryLayout<UInt32>.size)
+        var rAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectGetPropertyData(devID, &rAddr, 0, nil, &rSize, &running) == noErr {
+            return running != 0
+        }
+        return false
+    }
+
+    /// Queries CoreAudio process objects for bundle IDs of processes currently outputting audio.
     private func activeAudioBundleIDs() -> Set<String> {
         var result = Set<String>()
         var addr = AudioObjectPropertyAddress(
@@ -108,23 +139,43 @@ final class YouTubeMonitor {
             var cfBid: Unmanaged<CFString>?
             var bidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
             if AudioObjectGetPropertyData(obj, &bidAddr, 0, nil, &bidSize, &cfBid) == noErr,
-               let bid = cfBid?.takeRetainedValue() as String? {
+               let bid = cfBid?.takeRetainedValue() as String?, !bid.isEmpty {
                 result.insert(bid)
+            }
+
+            // Also resolve PID -> NSRunningApplication bundleID in case CoreAudio bundleID is empty
+            var pidAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyPID,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var pid: pid_t = 0
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            if AudioObjectGetPropertyData(obj, &pidAddr, 0, nil, &pidSize, &pid) == noErr,
+               let appBid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier {
+                result.insert(appBid)
             }
         }
         return result
     }
 
-    private func isBrowserOutputtingAudio(_ spec: BrowserSpec, activeBundles: Set<String>) -> Bool {
-        for bid in activeBundles {
-            for prefix in spec.audioPrefixes {
-                if bid.hasPrefix(prefix) {
-                    return true
+    private func isBrowserOutputtingAudio(_ spec: BrowserSpec, activeBundles: Set<String>, systemAudioRunning: Bool) -> Bool {
+        if !activeBundles.isEmpty {
+            for bid in activeBundles {
+                for prefix in spec.audioPrefixes {
+                    if bid.hasPrefix(prefix) {
+                        return true
+                    }
                 }
             }
+            return false
         }
-        return false
+        // Fallback when process list is empty: if system audio is running and Spotify/Music isn't playing, browser is playing!
+        let dedicatedPlaying = isDedicatedMusicAppPlaying?() ?? false
+        return systemAudioRunning && !dedicatedPlaying
     }
+
+    // MARK: - Polling
 
     private func poll() {
         let now = Date()
@@ -133,26 +184,27 @@ final class YouTubeMonitor {
 
         let runningApps = NSWorkspace.shared.runningApplications
         let runningBundleIDs = Set(runningApps.compactMap { $0.bundleIdentifier })
-        let audioBundles = activeAudioBundleIDs()
+        let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
 
-        // Sort candidate running browsers so browsers currently outputting audio are checked first!
+        let audioBundles = activeAudioBundleIDs()
+        let systemAudioRunning = isSystemAudioOutputRunning()
+
+        // Always inspect running supported browsers (prioritizing browsers outputting audio or frontmost)
         let candidates = Self.supportedBrowsers
             .filter { runningBundleIDs.contains($0.bundleID) && !deniedBundleIDs.contains($0.bundleID) }
             .sorted { a, b in
-                let aAudio = isBrowserOutputtingAudio(a, activeBundles: audioBundles)
-                let bAudio = isBrowserOutputtingAudio(b, activeBundles: audioBundles)
+                let aAudio = isBrowserOutputtingAudio(a, activeBundles: audioBundles, systemAudioRunning: systemAudioRunning)
+                let bAudio = isBrowserOutputtingAudio(b, activeBundles: audioBundles, systemAudioRunning: systemAudioRunning)
                 if aAudio != bAudio { return aAudio }
+                if a.bundleID == frontBundleID { return true }
+                if b.bundleID == frontBundleID { return false }
                 return false
             }
 
         var bestState: YouTubePlaybackState?
 
         for spec in candidates {
-            let browserHasAudio = isBrowserOutputtingAudio(spec, activeBundles: audioBundles)
-            // Only query browsers that either are actively outputting audio OR already gave us a YouTube tab recently
-            let wasActiveBrowser = (lastReported?.browserBundleID == spec.bundleID)
-            guard browserHasAudio || wasActiveBrowser else { continue }
-
+            let browserHasAudio = isBrowserOutputtingAudio(spec, activeBundles: audioBundles, systemAudioRunning: systemAudioRunning)
             if let found = queryBrowserForYouTube(spec: spec, browserHasAudio: browserHasAudio, dt: dt) {
                 bestState = found
                 if found.isPlaying { break }
@@ -167,24 +219,49 @@ final class YouTubeMonitor {
         }
     }
 
+    /// Runs `/usr/bin/osascript` safely on the background queue (thread-safe & cleanly attributed to AirIsland.app).
+    private func runOsaScript(_ source: String) -> (output: String?, denied: Bool) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", source]
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        do {
+            try proc.run()
+        } catch {
+            return (nil, false)
+        }
+
+        proc.waitUntilExit()
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+
+        if proc.terminationStatus != 0 {
+            let errStr = String(data: errData, encoding: .utf8) ?? ""
+            let denied = errStr.contains("-1743") || errStr.localizedCaseInsensitiveContains("Not authorized to send Apple events")
+            return (nil, denied)
+        }
+
+        let str = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (str, false)
+    }
+
     private func queryBrowserForYouTube(spec: BrowserSpec, browserHasAudio: Bool, dt: TimeInterval) -> YouTubePlaybackState? {
         let scriptSource = spec.isChromium
             ? chromiumScript(appName: spec.name)
             : safariScript(appName: spec.name)
 
-        var errDict: NSDictionary?
-        guard let script = NSAppleScript(source: scriptSource) else { return nil }
-        let desc = script.executeAndReturnError(&errDict)
-
-        if let errDict {
-            // -1743 = Automation permission denied by user; don't re-prompt repeatedly
-            if let code = errDict[NSAppleScript.errorNumber] as? Int, code == -1743 {
-                deniedBundleIDs.insert(spec.bundleID)
-            }
+        let (rawOpt, denied) = runOsaScript(scriptSource)
+        if denied {
+            deniedBundleIDs.insert(spec.bundleID)
             return nil
         }
+        guard let raw = rawOpt, !raw.isEmpty else { return nil }
 
-        guard let raw = desc.stringValue, !raw.isEmpty else { return nil }
         // Format: URL \t TITLE \t PLAYING_STATE ("1"/"0"/"?") \t ELAPSED \t DURATION \t CHANNEL
         let fields = raw.components(separatedBy: "\t")
         guard fields.count >= 2 else { return nil }
@@ -204,7 +281,6 @@ final class YouTubeMonitor {
         } else if jsPlaying == "0" {
             isPlaying = false
         } else {
-            // JS-from-Apple-Events not enabled: trust CoreAudio real-time browser output!
             isPlaying = browserHasAudio
         }
 
@@ -234,14 +310,14 @@ final class YouTubeMonitor {
         )
     }
 
-    // MARK: - Browser AppleScripts (fast, safe, JS read is strictly optional inside try/on error)
+    // MARK: - Browser AppleScripts
 
     private func chromiumScript(appName: String) -> String {
         """
         tell application "\(appName)"
             if (count of windows) is 0 then return ""
             set chosenTab to missing value
-            -- First prefer the active tab of the front window if it's a YouTube video
+            -- 1. Prefer active tab of front window
             try
                 set t to active tab of front window
                 set u to URL of t
@@ -249,7 +325,20 @@ final class YouTubeMonitor {
                     set chosenTab to t
                 end if
             end try
-            -- Otherwise scan all open tabs for a YouTube video tab
+            -- 2. Prefer active tab of any other window
+            if chosenTab is missing value then
+                repeat with w in windows
+                    try
+                        set t to active tab of w
+                        set u to URL of t
+                        if u contains "youtube.com/watch" or u contains "youtube.com/shorts/" or u contains "youtube.com/live/" or u contains "music.youtube.com/watch" then
+                            set chosenTab to t
+                            exit repeat
+                        end if
+                    end try
+                end repeat
+            end if
+            -- 3. Fallback to any background YouTube tab
             if chosenTab is missing value then
                 repeat with w in windows
                     repeat with t in tabs of w
@@ -267,17 +356,13 @@ final class YouTubeMonitor {
             if chosenTab is missing value then return ""
             set u to URL of chosenTab
             set nm to title of chosenTab
-            set jsState to "?"
-            set jsElapsed to "-1"
-            set jsDur to "0"
-            set jsChan to ""
             try
-                set jsRes to execute chosenTab javascript "(function(){var v=document.querySelector('video');if(!v)return '';var c=(document.querySelector('#channel-name a, ytd-channel-name a, .ytp-title-channel-logo, .byline.ytmusic-player-bar')||{}).textContent||'';return (v.paused?'0':'1')+'\\t'+(v.currentTime||0)+'\\t'+(isFinite(v.duration)?v.duration:0)+'\\t'+c.trim();})()"
+                set jsRes to execute chosenTab javascript "(function(){var v=document.querySelector('video');if(!v)return '';var c=(document.querySelector('#channel-name a, ytd-channel-name a, .byline.ytmusic-player-bar')||{}).textContent||'';return (v.paused?'0':'1')+'\\t'+(v.currentTime||0)+'\\t'+(isFinite(v.duration)?v.duration:0)+'\\t'+c.trim();})()"
                 if jsRes is not missing value and jsRes is not "" then
                     return u & tab & nm & tab & jsRes
                 end if
             end try
-            return u & tab & nm & tab & jsState & tab & jsElapsed & tab & jsDur & tab & jsChan
+            return u & tab & nm & tab & "?" & tab & "-1" & tab & "0" & tab & ""
         end tell
         """
     }
@@ -294,6 +379,18 @@ final class YouTubeMonitor {
                     set chosenTab to t
                 end if
             end try
+            if chosenTab is missing value then
+                repeat with w in windows
+                    try
+                        set t to current tab of w
+                        set u to URL of t
+                        if u contains "youtube.com/watch" or u contains "youtube.com/shorts/" or u contains "youtube.com/live/" or u contains "music.youtube.com/watch" then
+                            set chosenTab to t
+                            exit repeat
+                        end if
+                    end try
+                end repeat
+            end if
             if chosenTab is missing value then
                 repeat with w in windows
                     repeat with t in tabs of w
@@ -349,7 +446,6 @@ final class YouTubeMonitor {
 
     static func cleanYouTubeTitle(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strip leading unread notification count like "(3) Video Title - YouTube"
         if let range = s.range(of: #"^\(\d+\)\s+"#, options: .regularExpression) {
             s.removeSubrange(range)
         }
@@ -361,14 +457,12 @@ final class YouTubeMonitor {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Crops YouTube's 4:3 letterboxed `hqdefault.jpg` (480x360) to crisp edge-to-edge 16:9 (480x270).
     static func cropToWidescreenIfLetterboxed(_ image: NSImage) -> NSImage {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return image
         }
         let w = cg.width
         let h = cg.height
-        // hqdefault.jpg is 480x360 (aspect 1.333) with 45px black bars top & bottom
         let aspect = Double(w) / max(1.0, Double(h))
         guard aspect < 1.5 else { return image }
         let targetH = Int(round(Double(w) * 9.0 / 16.0))
