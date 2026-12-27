@@ -62,6 +62,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>AirIsland uses Automation to detect playing YouTube videos in your browser and show them in the Dynamic Island.</string>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
 </dict>
