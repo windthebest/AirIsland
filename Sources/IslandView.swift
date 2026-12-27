@@ -343,8 +343,18 @@ struct IslandView: View {
     // MARK: - Mitosis Detached Adjunct Pill
 
     private var mitosisAdjunctPill: some View {
-        Button {
-            vm.expand(kind: vm.timer.isActive ? .timer : .shelf, pin: true)
+        let appleOrange = Color(red: 1.0, green: 0.62, blue: 0.04)
+        let adjunctKind = vm.mitosisAdjunctKind
+
+        return Button {
+            switch adjunctKind {
+            case .timer:
+                vm.expand(kind: .timer, pin: true)
+            case .stopwatch:
+                vm.expand(kind: .stopwatch, pin: true)
+            default:
+                vm.expand(kind: .shelf, pin: true)
+            }
         } label: {
             ZStack {
                 Circle()
@@ -362,21 +372,47 @@ struct IslandView: View {
                     )
                     .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
 
-                if vm.timer.isActive {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.orange.opacity(0.24), lineWidth: 2.2)
-                            .frame(width: 22, height: 22)
-                        Circle()
-                            .trim(from: 0, to: vm.timer.progress)
-                            .stroke(Color(red: 1.0, green: 0.62, blue: 0.04), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: 22, height: 22)
-                        Image(systemName: "timer")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(Color(red: 1.0, green: 0.62, blue: 0.04))
+                switch adjunctKind {
+                case .timer:
+                    if let ct = vm.appleClock.primaryTimer {
+                        TimelineView(.periodic(from: .now, by: ct.isRunning ? 0.5 : 60.0)) { tl in
+                            let prog = ct.progress(at: tl.date)
+                            let tint = ct.isPaused ? appleOrange.opacity(0.55) : appleOrange
+                            ZStack {
+                                Circle()
+                                    .stroke(tint.opacity(0.24), lineWidth: 2.2)
+                                    .frame(width: 22, height: 22)
+                                Circle()
+                                    .trim(from: 0, to: prog)
+                                    .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 22, height: 22)
+                                Image(systemName: ct.isFiring(at: tl.date) ? "alarm.fill" : "timer")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(tint)
+                            }
+                        }
+                    } else {
+                        ZStack {
+                            Circle()
+                                .stroke(Color.orange.opacity(0.24), lineWidth: 2.2)
+                                .frame(width: 22, height: 22)
+                            Circle()
+                                .trim(from: 0, to: vm.timer.progress)
+                                .stroke(appleOrange, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .frame(width: 22, height: 22)
+                            Image(systemName: "timer")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(appleOrange)
+                        }
                     }
-                } else {
+                case .stopwatch:
+                    let running = vm.appleClock.stopwatch?.isRunning == true
+                    Image(systemName: "stopwatch.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(running ? appleOrange : appleOrange.opacity(0.55))
+                default:
                     Image(systemName: "doc.on.doc.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.white.opacity(0.88))
@@ -390,32 +426,62 @@ struct IslandView: View {
 
     @ViewBuilder
     private func compactContent(totalWidth: CGFloat) -> some View {
+        let appleOrange = Color(red: 1.0, green: 0.62, blue: 0.04)
         let notchGap = vm.geometry.notchWidth
         let wingWidth = max(44, (totalWidth - notchGap) / 2 - 12)
+        let primary = vm.primaryCompactActivity
 
         HStack(spacing: 0) {
             // LEFT WING
             HStack {
-                if vm.media.track.isPlaying {
+                switch primary {
+                case .media:
                     compactArtworkView
-                } else if vm.timer.isActive {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.orange.opacity(0.24), lineWidth: 2.2)
-                            .frame(width: 20, height: 20)
-                        Circle()
-                            .trim(from: 0, to: vm.timer.progress)
-                            .stroke(Color(red: 1.0, green: 0.62, blue: 0.04), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: 20, height: 20)
-                        Image(systemName: "timer")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(Color(red: 1.0, green: 0.62, blue: 0.04))
+                case .timer:
+                    if let ct = vm.appleClock.primaryTimer {
+                        TimelineView(.periodic(from: .now, by: ct.isRunning ? 0.5 : 60.0)) { tl in
+                            let prog = ct.progress(at: tl.date)
+                            let tint = ct.isPaused ? appleOrange.opacity(0.55) : appleOrange
+                            ZStack {
+                                Circle()
+                                    .stroke(tint.opacity(0.24), lineWidth: 2.2)
+                                    .frame(width: 20, height: 20)
+                                Circle()
+                                    .trim(from: 0, to: prog)
+                                    .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 20, height: 20)
+                                Image(systemName: ct.isFiring(at: tl.date) ? "alarm.fill" : "timer")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(tint)
+                            }
+                        }
+                    } else {
+                        ZStack {
+                            Circle()
+                                .stroke(Color.orange.opacity(0.24), lineWidth: 2.2)
+                                .frame(width: 20, height: 20)
+                            Circle()
+                                .trim(from: 0, to: vm.timer.progress)
+                                .stroke(appleOrange, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .frame(width: 20, height: 20)
+                            Image(systemName: "timer")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(appleOrange)
+                        }
                     }
-                } else if !vm.shelf.items.isEmpty {
+                case .stopwatch:
+                    let running = vm.appleClock.stopwatch?.isRunning == true
+                    Image(systemName: "stopwatch.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(running ? appleOrange : appleOrange.opacity(0.58))
+                case .shelf:
                     Image(systemName: "tray.full.fill")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(.white.opacity(0.88))
+                case .none:
+                    EmptyView()
                 }
             }
             .frame(width: wingWidth, alignment: .leading)
@@ -425,16 +491,38 @@ struct IslandView: View {
 
             // RIGHT WING
             HStack {
-                if vm.media.track.isPlaying {
+                switch primary {
+                case .media:
                     AppleWaveformView(isPlaying: true, tint: vm.artworkAccent, height: 14)
-                } else if vm.timer.isActive {
-                    Text(vm.timer.formattedRemaining)
-                        .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundColor(Color(red: 1.0, green: 0.62, blue: 0.04))
-                } else if !vm.shelf.items.isEmpty {
+                case .timer:
+                    if let ct = vm.appleClock.primaryTimer {
+                        TimelineView(.periodic(from: .now, by: ct.isRunning ? 0.25 : 60.0)) { tl in
+                            Text(ct.formattedRemaining(at: tl.date))
+                                .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
+                                .foregroundColor(ct.isPaused ? appleOrange.opacity(0.62) : appleOrange)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text(vm.timer.formattedRemaining)
+                            .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundColor(appleOrange)
+                            .lineLimit(1)
+                    }
+                case .stopwatch:
+                    if let sw = vm.appleClock.stopwatch {
+                        TimelineView(.periodic(from: .now, by: sw.isRunning ? 0.1 : 60.0)) { tl in
+                            Text(AppleClockStopwatch.formatCompact(sw.totalElapsed(at: tl.date)))
+                                .font(.system(size: 12.0, weight: .medium, design: .rounded).monospacedDigit())
+                                .foregroundColor(sw.isRunning ? appleOrange : appleOrange.opacity(0.60))
+                                .lineLimit(1)
+                        }
+                    }
+                case .shelf:
                     Text("\(vm.shelf.items.count)")
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundColor(.white.opacity(0.85))
+                case .none:
+                    EmptyView()
                 }
             }
             .frame(width: wingWidth, alignment: .trailing)
@@ -588,11 +676,18 @@ struct IslandView: View {
 
             HStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    if vm.timer.isActive {
+                    if vm.hasAnyTimer {
                         subtleHeaderIcon("timer", active: vm.expandedKind == .timer, accent: Color(red: 1.0, green: 0.62, blue: 0.04)) {
                             vm.noteUserInteraction()
                             vm.triggerHaptic(.generic)
                             vm.expandedKind = (vm.expandedKind == .timer) ? .media : .timer
+                        }
+                    }
+                    if vm.hasActiveStopwatch {
+                        subtleHeaderIcon("stopwatch.fill", active: vm.expandedKind == .stopwatch, accent: Color(red: 1.0, green: 0.62, blue: 0.04)) {
+                            vm.noteUserInteraction()
+                            vm.triggerHaptic(.generic)
+                            vm.expandedKind = (vm.expandedKind == .stopwatch) ? .media : .stopwatch
                         }
                     }
                     if !vm.shelf.items.isEmpty || vm.expandedKind == .shelf {
@@ -627,6 +722,9 @@ struct IslandView: View {
                     }
                 case .timer:
                     expandedTimerView
+                        .transition(.centerHUDBlur)
+                case .stopwatch:
+                    expandedStopwatchView
                         .transition(.centerHUDBlur)
                 case .shelf:
                     expandedShelfView
@@ -890,70 +988,312 @@ struct IslandView: View {
 
     // MARK: Expanded — Authentic Apple Clock Dynamic Island Timer
 
+    @ViewBuilder
     private var expandedTimerView: some View {
         let appleOrange = Color(red: 1.0, green: 0.62, blue: 0.04)
 
-        return HStack(spacing: 14) {
-            HStack(spacing: 10) {
-                Button {
-                    vm.triggerElasticNudge(squish: true)
-                    vm.triggerHaptic(.alignment)
-                    vm.timer.togglePause()
-                } label: {
-                    Image(systemName: vm.timer.isRunning ? "pause.fill" : "play.fill")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(appleOrange)
-                        .frame(width: 46, height: 46)
-                        .background(appleOrange.opacity(0.22), in: Circle())
-                }
-                .buttonStyle(IslandBounceButtonStyle())
+        if let primary = vm.appleClock.primaryTimer {
+            let secondaryTimers = Array(vm.appleClock.activeTimers.dropFirst().prefix(2))
 
-                Button {
-                    vm.noteUserInteraction()
-                    vm.triggerHaptic(.generic)
-                    vm.timer.stop()
-                    vm.expandedKind = .media
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.white.opacity(0.90))
-                        .frame(width: 46, height: 46)
-                        .background(Color.white.opacity(0.14), in: Circle())
+            VStack(spacing: 10) {
+                TimelineView(.periodic(from: .now, by: primary.isRunning ? 0.25 : 60.0)) { tl in
+                    let isFiring = primary.isFiring(at: tl.date)
+                    let prog = primary.progress(at: tl.date)
+                    let tint = primary.isPaused ? appleOrange.opacity(0.65) : appleOrange
+
+                    HStack(spacing: 14) {
+                        Button {
+                            vm.triggerElasticNudge(squish: true)
+                            vm.triggerHaptic(.alignment)
+                            AppleClockMonitor.openClockApp()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(tint.opacity(0.16))
+                                    .frame(width: 48, height: 48)
+                                Circle()
+                                    .stroke(tint.opacity(0.24), lineWidth: 3)
+                                    .frame(width: 44, height: 44)
+                                Circle()
+                                    .trim(from: 0, to: prog)
+                                    .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 44, height: 44)
+                                Image(systemName: isFiring ? "alarm.fill" : (primary.isPaused ? "pause.fill" : "timer"))
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(tint)
+                            }
+                        }
+                        .buttonStyle(IslandBounceButtonStyle())
+                        .help("Open Apple Clock")
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(tint.opacity(0.88))
+                                Text("Clock")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.65))
+                                if primary.isPaused {
+                                    Text("Paused")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(appleOrange.opacity(0.9))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(appleOrange.opacity(0.16), in: Capsule())
+                                } else if isFiring {
+                                    Text("Done")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(.black)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(appleOrange, in: Capsule())
+                                }
+                            }
+
+                            Button {
+                                vm.noteUserInteraction()
+                                vm.triggerHaptic(.generic)
+                                AppleClockMonitor.openClockApp()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("Open Clock")
+                                        .font(.system(size: 11, weight: .medium))
+                                    Image(systemName: "arrow.up.forward")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .foregroundColor(.white.opacity(0.84))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.white.opacity(0.11), in: Capsule())
+                            }
+                            .buttonStyle(IslandBounceButtonStyle())
+                        }
+
+                        Spacer(minLength: 6)
+
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text(primary.title)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(tint)
+                                .lineLimit(1)
+
+                            Text(primary.formattedRemaining(at: tl.date))
+                                .font(.system(size: primary.remainingTime(at: tl.date) >= 3600 ? 30 : 38, weight: .light, design: .rounded).monospacedDigit())
+                                .foregroundColor(tint)
+                                .lineLimit(1)
+                                .contentTransition(.numericText(countsDown: true))
+                        }
+                    }
                 }
-                .buttonStyle(IslandBounceButtonStyle())
+                .padding(.top, 6)
+
+                if !secondaryTimers.isEmpty {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(height: 0.5)
+
+                    TimelineView(.periodic(from: .now, by: 0.5)) { tl in
+                        VStack(spacing: 5) {
+                            ForEach(secondaryTimers) { extra in
+                                HStack(spacing: 8) {
+                                    Image(systemName: extra.isPaused ? "pause.circle.fill" : "timer")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(extra.isPaused ? appleOrange.opacity(0.55) : appleOrange)
+                                    Text(extra.title)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.78))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(extra.formattedRemaining(at: tl.date))
+                                        .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
+                                        .foregroundColor(extra.isPaused ? appleOrange.opacity(0.6) : appleOrange)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-
-            Spacer()
-
-            VStack(alignment: .trailing, spacing: 0) {
-                HStack(spacing: 6) {
+        } else {
+            HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     Button {
-                        vm.noteUserInteraction()
-                        vm.triggerHaptic(.generic)
-                        vm.timer.addMinute()
+                        vm.triggerElasticNudge(squish: true)
+                        vm.triggerHaptic(.alignment)
+                        vm.timer.togglePause()
                     } label: {
-                        Text("+1m")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(appleOrange.opacity(0.9))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(appleOrange.opacity(0.14), in: Capsule())
+                        Image(systemName: vm.timer.isRunning ? "pause.fill" : "play.fill")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(appleOrange)
+                            .frame(width: 46, height: 46)
+                            .background(appleOrange.opacity(0.22), in: Circle())
                     }
                     .buttonStyle(IslandBounceButtonStyle())
 
-                    Text(vm.timer.label)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(appleOrange)
+                    Button {
+                        vm.noteUserInteraction()
+                        vm.triggerHaptic(.generic)
+                        vm.timer.stop()
+                        vm.expandedKind = .media
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white.opacity(0.90))
+                            .frame(width: 46, height: 46)
+                            .background(Color.white.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(IslandBounceButtonStyle())
                 }
 
-                Text(vm.timer.formattedRemaining)
-                    .font(.system(size: 38, weight: .light, design: .rounded).monospacedDigit())
-                    .foregroundColor(appleOrange)
-                    .contentTransition(.numericText(countsDown: true))
-                    .animation(.easeInOut(duration: 0.2), value: vm.timer.remainingSeconds)
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 0) {
+                    HStack(spacing: 6) {
+                        Button {
+                            vm.noteUserInteraction()
+                            vm.triggerHaptic(.generic)
+                            vm.timer.addMinute()
+                        } label: {
+                            Text("+1m")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(appleOrange.opacity(0.9))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(appleOrange.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(IslandBounceButtonStyle())
+
+                        Text(vm.timer.label)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(appleOrange)
+                    }
+
+                    Text(vm.timer.formattedRemaining)
+                        .font(.system(size: 38, weight: .light, design: .rounded).monospacedDigit())
+                        .foregroundColor(appleOrange)
+                        .contentTransition(.numericText(countsDown: true))
+                        .animation(.easeInOut(duration: 0.2), value: vm.timer.remainingSeconds)
+                }
             }
+            .padding(.top, 8)
         }
-        .padding(.top, 8)
+    }
+
+    // MARK: Expanded — Authentic Apple Clock Dynamic Island Stopwatch
+
+    @ViewBuilder
+    private var expandedStopwatchView: some View {
+        let appleOrange = Color(red: 1.0, green: 0.62, blue: 0.04)
+
+        if let sw = vm.appleClock.stopwatch {
+            let tint = sw.isRunning ? appleOrange : appleOrange.opacity(0.60)
+
+            VStack(spacing: 10) {
+                TimelineView(.periodic(from: .now, by: sw.isRunning ? 0.05 : 60.0)) { tl in
+                    let total = sw.totalElapsed(at: tl.date)
+                    let curLap = sw.currentLapElapsed(at: tl.date)
+
+                    VStack(spacing: 10) {
+                        HStack(spacing: 14) {
+                            Button {
+                                vm.triggerElasticNudge(squish: true)
+                                vm.triggerHaptic(.alignment)
+                                AppleClockMonitor.openClockApp()
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(tint.opacity(0.18))
+                                        .frame(width: 48, height: 48)
+                                    Circle()
+                                        .stroke(tint.opacity(0.35), lineWidth: 1.5)
+                                        .frame(width: 46, height: 46)
+                                    Image(systemName: "stopwatch.fill")
+                                        .font(.system(size: 19, weight: .semibold))
+                                        .foregroundColor(tint)
+                                }
+                            }
+                            .buttonStyle(IslandBounceButtonStyle())
+                            .help("Open Apple Clock")
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(sw.isRunning ? Color(red: 0.19, green: 0.82, blue: 0.35) : appleOrange.opacity(0.65))
+                                        .frame(width: 6, height: 6)
+                                    Text(sw.isRunning ? "Running" : "Paused")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(.white.opacity(0.72))
+                                }
+
+                                Button {
+                                    vm.noteUserInteraction()
+                                    vm.triggerHaptic(.generic)
+                                    AppleClockMonitor.openClockApp()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("Open Clock")
+                                            .font(.system(size: 11, weight: .medium))
+                                        Image(systemName: "arrow.up.forward")
+                                            .font(.system(size: 9, weight: .semibold))
+                                    }
+                                    .foregroundColor(.white.opacity(0.84))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.11), in: Capsule())
+                                }
+                                .buttonStyle(IslandBounceButtonStyle())
+                            }
+
+                            Spacer(minLength: 6)
+
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(sw.laps.isEmpty ? sw.title : "Lap \(sw.currentLapNumber)")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundColor(tint)
+                                    .lineLimit(1)
+
+                                Text(AppleClockStopwatch.formatDetailed(total))
+                                    .font(.system(size: total >= 3600 ? 27 : 34, weight: .light, design: .rounded).monospacedDigit())
+                                    .foregroundColor(sw.isRunning ? .white : .white.opacity(0.65))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.top, 6)
+
+                        if let lastLap = sw.laps.last {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(height: 0.5)
+
+                            HStack {
+                                HStack(spacing: 5) {
+                                    Text("Lap \(sw.currentLapNumber)")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.55))
+                                    Text(AppleClockStopwatch.formatDetailed(curLap))
+                                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                                        .foregroundColor(tint)
+                                }
+
+                                Spacer()
+
+                                HStack(spacing: 5) {
+                                    Text("Last")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.45))
+                                    Text(AppleClockStopwatch.formatDetailed(lastLap))
+                                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                                        .foregroundColor(.white.opacity(0.78))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            expandedIdleHubView
+        }
     }
 
     // MARK: Expanded — Concentric Drop Shelf
