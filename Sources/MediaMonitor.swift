@@ -164,6 +164,9 @@ final class MediaMonitor: ObservableObject {
     // MARK: - YouTube Browser Integration
 
     private func startYouTubeMonitor() {
+        youtubeMonitor.isDedicatedMusicAppPlaying = { [weak self] in
+            self?.primaryAppTrack?.isPlaying == true
+        }
         youtubeMonitor.onUpdate = { [weak self] state in
             self?.handleYouTubeUpdate(state)
         }
