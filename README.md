@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="Assets/AppIcon.png" width="128" height="128" alt="AirIsland App Icon" />
+</p>
+
 # AirIsland
 
 A lightweight, native **Swift + AppKit + SwiftUI** Dynamic Island for notched Apple Silicon MacBooks (built and tuned for the MacBook Air 15" M2 and compatible with any notched or non-notched Mac running macOS 14+).
