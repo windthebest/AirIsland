@@ -120,6 +120,11 @@ final class IslandWindowController: NSObject {
     private var hoverToOpenMenuItem: NSMenuItem?
     private var cancellables = Set<AnyCancellable>()
 
+    // Cached hit-test geometry so global 60-120Hz mouse moves reject off-island pointers in nanoseconds
+    private var cachedPanelFrame: CGRect = .zero
+    private var cachedScreenRects: [CGRect] = []
+    private var lastPointerInside = false
+
     private static let launchAgentLabel = "local.airisland.app"
     private static var launchAgentURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -203,6 +208,7 @@ final class IslandWindowController: NSObject {
 
         self.panel = p
         self.hostingView = hv
+        refreshCachedHitRects()
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -212,11 +218,24 @@ final class IslandWindowController: NSObject {
             self?.repositionPanel()
         }
 
-        // Re-sync WindowServer click-through whenever mode or drag state changes
-        Publishers.CombineLatest(viewModel.$mode, viewModel.$isDragTargeted)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _ in
-                self?.syncMousePassthrough()
+        // Re-sync WindowServer click-through & cached hit-test rects whenever visible silhouette changes
+        Publishers.CombineLatest4(
+            viewModel.$mode,
+            viewModel.$expandedKind,
+            viewModel.$isDragTargeted,
+            viewModel.$showInlineVolume
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _, _, _, _ in
+            self?.refreshCachedHitRects()
+            self?.syncMousePassthrough()
+        }
+        .store(in: &cancellables)
+
+        viewModel.objectWillChange
+            .debounce(for: .milliseconds(30), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshCachedHitRects()
             }
             .store(in: &cancellables)
 
@@ -253,12 +272,20 @@ final class IslandWindowController: NSObject {
         if hostingView.frame.size != canvas {
             hostingView.frame = NSRect(origin: .zero, size: canvas)
         }
+        refreshCachedHitRects()
         syncMousePassthrough()
+    }
+
+    private func refreshCachedHitRects() {
+        cachedPanelFrame = panel.frame
+        cachedScreenRects = visibleIslandRectsOnScreen()
     }
 
     private func syncMousePassthrough() {
         let mouse = NSEvent.mouseLocation
-        let inside = visibleIslandRectsOnScreen().contains(where: { $0.contains(mouse) })
+        let rects = cachedScreenRects.isEmpty ? visibleIslandRectsOnScreen() : cachedScreenRects
+        let inside = rects.contains(where: { $0.contains(mouse) })
+        lastPointerInside = inside
         let shouldCapture = inside || viewModel.isDragTargeted
         if panel.ignoresMouseEvents == shouldCapture {
             panel.ignoresMouseEvents = !shouldCapture
@@ -326,7 +353,15 @@ final class IslandWindowController: NSObject {
 
     private func handlePointerMove(event: NSEvent) {
         let mouse = NSEvent.mouseLocation
-        let inside = visibleIslandRectsOnScreen().contains(where: { $0.contains(mouse) })
+
+        // Ultra-fast O(1) reject when pointer is anywhere outside the panel's bounding box
+        if !cachedPanelFrame.contains(mouse) && !lastPointerInside && !viewModel.isDragTargeted {
+            return
+        }
+
+        let rects = cachedScreenRects.isEmpty ? visibleIslandRectsOnScreen() : cachedScreenRects
+        let inside = rects.contains(where: { $0.contains(mouse) })
+        lastPointerInside = inside
 
         // Dynamically toggle WindowServer-level click-through:
         // ONLY capture mouse events while the pointer is actually inside the visible island silhouette
@@ -336,7 +371,9 @@ final class IslandWindowController: NSObject {
             panel.ignoresMouseEvents = !shouldCapture
         }
 
-        viewModel.setHovering(inside)
+        if inside != viewModel.isHovering {
+            viewModel.setHovering(inside)
+        }
     }
 
     // MARK: - Subtle Menu Bar Control
