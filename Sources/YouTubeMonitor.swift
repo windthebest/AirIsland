@@ -56,7 +56,7 @@ final class YouTubeMonitor {
     func start() {
         guard timer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + 0.5, repeating: 1.2)
+        t.schedule(deadline: .now() + 0.8, repeating: 2.5)
         t.setEventHandler { [weak self] in
             self?.poll()
         }
