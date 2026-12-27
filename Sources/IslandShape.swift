@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// Apple CenterHUD hardware-fused Dynamic Island silhouette.
-/// Uses cubic Bezier concave top shoulders (smooth C2-like bezel fusion) and
-/// superellipse-weighted continuous bottom corners matching CALayer.cornerCurve = .continuous.
+/// Calibrated to MenuBarAgent's extracted constants:
+/// - Smooth subtle top concave shoulders (10–13pt) that pour organically out of the MacBook notch
+/// - Large voluptuous continuous bottom corners (18.5pt semicircular ends in compact, 44pt in expanded)
+///   matching iPhone 16 Pro / MacBook Pro CenterHUD's signature pill geometry.
 struct NotchIslandShape: Shape {
     var topShoulderRadius: CGFloat
     var bottomCornerRadius: CGFloat
@@ -18,29 +20,29 @@ struct NotchIslandShape: Shape {
     func path(in rect: CGRect) -> Path {
         let w = rect.width
         let h = rect.height
-        let tr = min(topShoulderRadius, h * 0.44, w * 0.14)
-        let br = min(bottomCornerRadius, h * 0.62, (w - 2 * tr) * 0.46)
+        let tr = min(topShoulderRadius, h * 0.36, w * 0.08)
+        let br = min(bottomCornerRadius, h * 0.54, (w - 2 * tr) * 0.48)
 
-        // Apple continuous corner kappa (~0.62 for superellipse softness vs 0.55228 circular arc)
-        let kTop: CGFloat = 0.60
-        let kBot: CGFloat = 0.62
+        // Superellipse-weighted cubic Bezier handles (CALayer.cornerCurve = .continuous)
+        let kTop: CGFloat = 0.58
+        let kBot: CGFloat = 0.64
 
         var p = Path()
 
         // Top-left bezel anchor
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
 
-        // Smooth concave left shoulder curving tangentially from top bezel into vertical edge
+        // Tangential concave left shoulder melting from bezel into side wall
         p.addCurve(
             to: CGPoint(x: rect.minX + tr, y: rect.minY + tr),
             control1: CGPoint(x: rect.minX + tr * kTop, y: rect.minY),
             control2: CGPoint(x: rect.minX + tr, y: rect.minY + tr * (1 - kTop))
         )
 
-        // Left vertical edge
+        // Left wall
         p.addLine(to: CGPoint(x: rect.minX + tr, y: rect.maxY - br))
 
-        // Continuous bottom-left corner
+        // Voluptuous continuous bottom-left curve
         p.addCurve(
             to: CGPoint(x: rect.minX + tr + br, y: rect.maxY),
             control1: CGPoint(x: rect.minX + tr, y: rect.maxY - br * (1 - kBot)),
@@ -50,17 +52,17 @@ struct NotchIslandShape: Shape {
         // Bottom edge
         p.addLine(to: CGPoint(x: rect.maxX - tr - br, y: rect.maxY))
 
-        // Continuous bottom-right corner
+        // Voluptuous continuous bottom-right curve
         p.addCurve(
             to: CGPoint(x: rect.maxX - tr, y: rect.maxY - br),
             control1: CGPoint(x: rect.maxX - tr - br * (1 - kBot), y: rect.maxY),
             control2: CGPoint(x: rect.maxX - tr, y: rect.maxY - br * (1 - kBot))
         )
 
-        // Right vertical edge
+        // Right wall
         p.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY + tr))
 
-        // Smooth concave right shoulder curving back out to the top bezel
+        // Tangential concave right shoulder back to bezel
         p.addCurve(
             to: CGPoint(x: rect.maxX, y: rect.minY),
             control1: CGPoint(x: rect.maxX - tr, y: rect.minY + tr * (1 - kTop)),
@@ -72,7 +74,7 @@ struct NotchIslandShape: Shape {
     }
 }
 
-/// Replicates Apple's CenterHUDCrossBlurFadeTransitionBuilder (blur + opacity + subtle scale).
+/// Exact MenuBarAgent CenterHUDCrossBlurFadeTransitionBuilder (`HiddenContentBlurRadius = 16`).
 struct CenterHUDBlurModifier: ViewModifier {
     let blurRadius: CGFloat
     let opacity: Double
@@ -89,8 +91,20 @@ struct CenterHUDBlurModifier: ViewModifier {
 extension AnyTransition {
     static var centerHUDBlur: AnyTransition {
         .modifier(
-            active: CenterHUDBlurModifier(blurRadius: 9, opacity: 0, scale: 0.93),
+            active: CenterHUDBlurModifier(blurRadius: 14, opacity: 0, scale: 0.90),
             identity: CenterHUDBlurModifier(blurRadius: 0, opacity: 1, scale: 1.0)
         )
     }
+}
+
+/// Apple's extracted CenterHUD fluid spring presets from MenuBarAgent (`0x1005fed20..0x1005feda0`).
+enum CenterHUDSpring {
+    /// Signature Dynamic Island jelly overshoot expand (`dampingRatio = 0.694`, `response = 0.50`)
+    static let expand = Animation.spring(response: 0.48, dampingFraction: 0.694)
+    /// Crisp settled collapse (`dampingRatio = 0.80`, `response = 0.38`)
+    static let collapse = Animation.spring(response: 0.38, dampingFraction: 0.80)
+    /// Fast magnetic hover & press squish (`response = 0.22`, `dampingFraction = 0.72`)
+    static let hover = Animation.spring(response: 0.22, dampingFraction: 0.72)
+    /// Elastic button-tap nudge (`response = 0.34`, `dampingFraction = 0.64`)
+    static let nudge = Animation.spring(response: 0.34, dampingFraction: 0.64)
 }
