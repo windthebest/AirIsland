@@ -1,0 +1,36 @@
+name: Build Windows x64
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'windows/**'
+      - 'Assets/AppIcon.ico'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+jobs:
+  build-win-x64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish standalone Windows 10/11 x64 binary
+        shell: pwsh
+        run: |
+          ./windows/build_windows.ps1
+          Compress-Archive -Path ./windows/dist/win-x64/AirIsland.exe -DestinationPath ./AirIsland-win-x64.zip -Force
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirIsland-win-x64
+          path: AirIsland-win-x64.zip
+          retention-days: 90

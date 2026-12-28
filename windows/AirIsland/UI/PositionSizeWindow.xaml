@@ -1,0 +1,145 @@
+<Window x:Class="AirIsland.UI.PositionSizeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Position &amp; Size"
+        Width="332"
+        Height="350"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False">
+    <Window.Resources>
+        <Style x:Key="PillBtn" TargetType="Button">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="#1EFFFFFF"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="8,4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Border Background="#F2141416"
+            CornerRadius="18"
+            BorderBrush="#2EFFFFFF"
+            BorderThickness="1"
+            Padding="20">
+        <Border.Effect>
+            <DropShadowEffect Color="Black" BlurRadius="28" ShadowDepth="10" Opacity="0.55"/>
+        </Border.Effect>
+        <StackPanel>
+            <!-- Header (draggable title strip) -->
+            <Grid MouseLeftButtonDown="Header_MouseLeftButtonDown" Background="Transparent" Margin="0,0,0,14">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Position &amp; Size"
+                               Foreground="White"
+                               FontSize="14.5"
+                               FontWeight="SemiBold"/>
+                </StackPanel>
+                <Button Content="✕"
+                        HorizontalAlignment="Right"
+                        Width="24" Height="24"
+                        Foreground="#B0FFFFFF"
+                        Background="#1AFFFFFF"
+                        BorderThickness="0"
+                        Cursor="Hand"
+                        Click="CloseButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="12">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </Grid>
+
+            <!-- Scale Section -->
+            <DockPanel Margin="0,0,0,4">
+                <TextBlock Text="Island Size" Foreground="#CCFFFFFF" FontSize="12.5" FontWeight="Medium"/>
+                <TextBlock x:Name="ScaleValueText" Text="100%" Foreground="#99FFFFFF" FontSize="12" HorizontalAlignment="Right"/>
+            </DockPanel>
+            <Slider x:Name="ScaleSlider" Minimum="0.75" Maximum="1.40" Value="1.0"
+                    TickFrequency="0.05" IsSnapToTickEnabled="False"
+                    ValueChanged="ScaleSlider_ValueChanged" Margin="0,0,0,8"/>
+
+            <UniformGrid Columns="3" Margin="0,0,0,14">
+                <Button Content="Small (85%)" Click="PresetSmall_Click" Margin="0,0,4,0" Style="{StaticResource PillBtn}" Height="28"/>
+                <Button Content="Default" Click="PresetDefault_Click" Margin="2,0,2,0" Style="{StaticResource PillBtn}" Height="28"/>
+                <Button Content="Large (120%)" Click="PresetLarge_Click" Margin="4,0,0,0" Style="{StaticResource PillBtn}" Height="28"/>
+            </UniformGrid>
+
+            <!-- Drag Anywhere Toggle -->
+            <CheckBox x:Name="DragAnywhereCheck"
+                      Content="Drag Island Anywhere on Screen"
+                      Foreground="White"
+                      FontSize="12.5"
+                      Margin="0,0,0,14"
+                      Checked="DragAnywhere_Changed"
+                      Unchecked="DragAnywhere_Changed"/>
+
+            <!-- X Offset -->
+            <DockPanel Margin="0,0,0,2">
+                <TextBlock Text="Horizontal Offset (X)" Foreground="#CCFFFFFF" FontSize="12"/>
+                <TextBlock x:Name="OffsetXText" Text="0 px" Foreground="#99FFFFFF" FontSize="11.5" HorizontalAlignment="Right"/>
+            </DockPanel>
+            <Slider x:Name="OffsetXSlider" Minimum="-600" Maximum="600" Value="0"
+                    ValueChanged="OffsetSlider_ValueChanged" Margin="0,0,0,10"/>
+
+            <!-- Y Offset -->
+            <DockPanel Margin="0,0,0,2">
+                <TextBlock Text="Vertical Offset (Y)" Foreground="#CCFFFFFF" FontSize="12"/>
+                <TextBlock x:Name="OffsetYText" Text="0 px" Foreground="#99FFFFFF" FontSize="11.5" HorizontalAlignment="Right"/>
+            </DockPanel>
+            <Slider x:Name="OffsetYSlider" Minimum="0" Maximum="600" Value="0"
+                    ValueChanged="OffsetSlider_ValueChanged" Margin="0,0,0,16"/>
+
+            <!-- Footer Actions -->
+            <Grid>
+                <Button Content="Reset to Default"
+                        HorizontalAlignment="Left"
+                        Padding="12,6"
+                        Foreground="#FF9F0A"
+                        Background="#24FF9F0A"
+                        BorderThickness="0"
+                        Cursor="Hand"
+                        Click="ResetButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+
+                <Button Content="Done"
+                        HorizontalAlignment="Right"
+                        Padding="16,6"
+                        Foreground="White"
+                        Background="#26FFFFFF"
+                        BorderThickness="0"
+                        Cursor="Hand"
+                        Click="CloseButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>

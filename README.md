@@ -4,58 +4,92 @@
 
 # AirIsland
 
-A lightweight, native **Swift + AppKit + SwiftUI** Dynamic Island for notched Apple Silicon MacBooks (built and tuned for the MacBook Air 15" M2 and compatible with any notched or non-notched Mac running macOS 14+).
+A lightweight, native Dynamic Island for **macOS (Apple Silicon)** and **Windows 10 / Windows 11 (x64)**.
 
-No Electron, no third-party dependencies, and no SIP modifications required.
+- **macOS:** Pure Swift + AppKit + SwiftUI (`0.0%` idle CPU, `0` wakeups/sec, no Electron, no SIP modifications).
+- **Windows 10/11 x64:** Pure C# + .NET 8 WPF + WinRT SMTC + WASAPI CoreAudio (single standalone `AirIsland.exe`, zero runtime installation needed).
 
 ## Features
 
-- **Notch-Fused Silhouette:** Dynamically reads `NSScreen.auxiliaryTopLeftArea` and `NSScreen.auxiliaryTopRightArea` to lock flush onto your physical notch across display scaling changes, with smooth cubic Bezier top shoulders, continuous bottom corners, a `0.5 pt` specular rim keyline, and full click-through outside the visible island.
-- **Cross-Blur-Fade Morphs & Spring Physics:** Fluid damped spring animations (`response: 0.42`, `dampingFraction: 0.78`) with blur + opacity + scale transitions between Idle, Compact, Alert, and Expanded states.
-- **Now Playing & YouTube Video Live Activity:** Displays album artwork or 16:9 YouTube video thumbnails, track/video titles, artist/channel names, scrubber progress, dynamic artwork color extraction, a 6-bar animated waveform, and universal Play/Pause/Prev/Next controls for **Apple Music**, **Spotify**, and **YouTube / YouTube Music** across Safari, Chrome, Arc, Brave, Edge, Vivaldi, Opera, and Orion.
-- **Mitosis Detached Adjunct Pill:** When both media playback and a timer (or held shelf files) are active while collapsed, a detached circular pill splits off to the right of the island with a live progress ring.
-- **Live System Alerts:**
-  - **Charging & Low Battery** pills with an Apple-style drawn battery glyph via IOKit (`IOPSCopyPowerSourcesInfo`).
-  - **Audio Output Device** switch alerts (AirPods, headphones, speakers) and an inline Control Center-style **Volume Capsule Slider** via CoreAudio.
-- **Live Activity Timers:** Quick `5m` / `10m` / `15m` / `25m` timers with a ticking countdown ring on the notch wings and a dedicated expanded Clock-style view.
-- **Drag-and-Drop File Shelf:** Drag files onto your notch to auto-open the tray, hold files across Spaces, drag them back out, or share via AirDrop.
+- **Apple CenterHUD Physics & Visuals:** Damped spring animations (`dampingRatio = 0.694` expand overshoot), OLED black continuous pill silhouette, `0.5 pt` specular rim keyline, artwork-tinted ambient glow, and full click-through outside the visible island so browsers and games underneath are never interrupted.
+- **Now Playing, YouTube & Interactive Fluid Scrubber:**
+  - Displays album artwork or 16:9 YouTube thumbnails, title/artist, dynamic artwork-tinted 6-bar GPU waveform, and Play/Pause/Prev/Next transport controls for **Spotify**, **Apple Music**, **YouTube / YouTube Music**, and more.
+  - **Apple Hold-and-Drag Timeline Scrubber:** Press and hold the progress bar to swell it into a bold `12 pt` luminous bar with bolder live timestamps, elastic edge stretch, and instant seeking.
+- **Live Timers & Stopwatches:**
+  - **macOS:** Automatically detects live timers and stopwatches created in Apple's **Clock.app** (plus quick built-in presets).
+  - **Windows:** Built-in live timers & stopwatch with laps plus quick launch into Windows Clock (`ms-clock:`).
+- **Mitosis Detached Adjunct Pill:** When two live activities coexist (e.g. music + timer/stopwatch/shelf), a circular pill detaches beside the island.
+- **Live System Alerts & Volume Control:** Charging / Low Battery pills, audio output device switch alerts, and an inline Control Center-style capsule volume slider.
+- **Drag-and-Drop File Shelf:** Drag real files or folders onto the island to hold them temporarily, drag them back out, or reveal them in Finder / Explorer (never opens randomly on normal clicks).
+- **Position, Size & Customization:** Drag the island anywhere on screen, resize `75%–140%`, toggle **Hover to Open Island**, toggle **Launch at Login / Startup**, or click **Reset to Default**.
 
-## Requirements
+---
 
-- macOS 14.0 (Sonoma) or newer
-- Apple Silicon Mac (`arm64`)
-- Xcode Command Line Tools (`xcode-select --install`)
+## Build & Run — macOS (Apple Silicon)
 
-## Build & Run
+**Requirements:** macOS 14.0+, Apple Silicon (`arm64`), Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-git clone https://github.com/NoddleGuy/AirIsland.git
+git clone https://github.com/windthebest/AirIsland.git
 cd AirIsland
 ./build_app.sh
 open build/AirIsland.app
 ```
 
-To install permanently, drag `build/AirIsland.app` into `/Applications`.
+---
 
-## Usage
+## Build & Run — Windows 10 & Windows 11 (x64)
 
-- **Hover or click** the notch to expand the island; click anywhere outside to collapse.
-- **Drag files** onto the notch to hold them in the Drop Shelf.
-- **Right-click** the island or use the subtle capsule icon in your menu bar to start timers, toggle hover/volume HUD/haptics, preview alerts, re-center on the notch, or quit.
+### Option 1: Download Prebuilt `AirIsland.exe`
+Download the latest **`AirIsland-win-x64`** artifact from the [GitHub Actions](https://github.com/windthebest/AirIsland/actions) tab, unzip `AirIsland.exe`, and double-click to run (standalone self-contained x64 binary — no .NET runtime install required).
+
+### Option 2: Build From Source on Windows 10/11 (x64)
+**Requirements:** Windows 10 (1809+) or Windows 11 (x64) and [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+
+```powershell
+git clone https://github.com/windthebest/AirIsland.git
+cd AirIsland
+.\windows\build_windows.ps1
+.\windows\dist\win-x64\AirIsland.exe
+```
+
+---
 
 ## Project Structure
 
 ```text
-Sources/
-├── AppMain.swift                 # Accessory app lifecycle (LSUIElement)
-├── NotchGeometry.swift           # Public NSScreen notch detection
-├── IslandShape.swift             # Cubic Bezier bezel-fused shape & blur transition
-├── ColorExtractor.swift          # Dynamic album-art dominant color extraction
-├── MediaMonitor.swift            # Apple Music, Spotify & MediaRemote bridge
-├── SystemMonitors.swift          # IOKit battery, CoreAudio output/volume, Timer, Shelf
-├── IslandViewModel.swift         # State machine & mitosis layout logic
-├── IslandView.swift              # SwiftUI island UI & animations
-└── IslandWindowController.swift  # Floating NSPanel, click-through hit-testing, menu bar item
+Sources/                          # macOS (Swift + AppKit + SwiftUI)
+├── AppMain.swift
+├── AppleClockMonitor.swift       # Live Apple Clock.app timer & stopwatch reader
+├── ColorExtractor.swift
+├── IslandShape.swift
+├── IslandView.swift
+├── IslandViewModel.swift
+├── IslandWindowController.swift
+├── MediaMonitor.swift
+├── NotchGeometry.swift
+├── PositionSizeWindow.swift
+├── SystemMonitors.swift
+└── YouTubeMonitor.swift
+
+windows/                          # Windows 10 / 11 x64 (C# + .NET 8 WPF)
+├── build_windows.ps1
+└── AirIsland/
+    ├── AirIsland.csproj
+    ├── App.xaml / App.xaml.cs
+    ├── Models/AppSettings.cs
+    ├── Services/
+    │   ├── ColorExtractor.cs
+    │   ├── NativeInterop.cs
+    │   ├── SpringAnimator.cs
+    │   ├── SystemActivityService.cs
+    │   ├── WindowsAudioMonitor.cs
+    │   └── WindowsMediaMonitor.cs
+    └── UI/
+        ├── IslandWindow.xaml / .cs
+        ├── PositionSizeWindow.xaml / .cs
+        ├── TrayManager.cs
+        └── WaveformControl.cs
 ```
 
 ## License
