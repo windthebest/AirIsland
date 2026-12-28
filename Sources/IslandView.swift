@@ -255,12 +255,12 @@ struct AppleMediaScrubber: View {
         if isVideo {
             return isDragging ? Color(red: 1.0, green: 0.23, blue: 0.19) : Color(red: 1.0, green: 0.27, blue: 0.23)
         }
-        return isDragging ? .white : Color.white.opacity(isHovering ? 0.94 : 0.86)
+        return isDragging ? Color.white : Color.white.opacity(isHovering ? 0.94 : 0.86)
     }
 
     private var trackHeight: CGFloat {
         if isDragging { return 12.0 }
-        if isHovering { return 6.8 }
+        if isHovering { return 7.0 }
         return 5.5
     }
 
@@ -276,76 +276,70 @@ struct AppleMediaScrubber: View {
         let remaining = max(0, duration - elapsed)
         let pct = CGFloat(duration > 0 ? min(1, max(0, elapsed / duration)) : 0)
 
-        HStack(spacing: isDragging ? 10 : 9) {
+        HStack(spacing: 9) {
             Text(formatScrubTime(elapsed))
                 .font(.system(
                     size: isDragging ? 11.2 : 10.5,
-                    weight: isDragging ? .semibold : .medium,
+                    weight: isDragging ? .bold : .medium,
                     design: .rounded
                 ).monospacedDigit())
-                .foregroundColor(Color.white.opacity(isDragging ? 0.95 : 0.45))
-                .frame(minWidth: 30, alignment: .leading)
-                .animation(.spring(response: 0.22, dampingFraction: 0.74), value: isDragging)
+                .foregroundColor(Color.white.opacity(isDragging ? 0.96 : 0.45))
+                .frame(width: 34, alignment: .leading)
 
             GeometryReader { geo in
                 let w = max(1, geo.size.width)
-                let fillW = max(trackHeight, w * pct)
+                let fillW = min(w, max(pct > 0 ? max(4, w * pct) : 0, 0))
 
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
-                        .fill(Color.white.opacity(isDragging ? 0.28 : (isHovering ? 0.23 : 0.18)))
+                        .fill(Color.white.opacity(isDragging ? 0.28 : (isHovering ? 0.22 : 0.18)))
+                        .frame(width: w, height: trackHeight)
 
-                    Capsule(style: .continuous)
+                    Rectangle()
                         .fill(activeFillColor)
-                        .frame(width: fillW)
-                        .shadow(
-                            color: isDragging ? activeFillColor.opacity(0.35) : .clear,
-                            radius: isDragging ? 6 : 0
-                        )
+                        .frame(width: fillW, height: trackHeight)
                 }
-                .frame(height: trackHeight)
+                .frame(width: w, height: trackHeight, alignment: .leading)
                 .clipShape(Capsule(style: .continuous))
                 .overlay(
                     Capsule(style: .continuous)
-                        .stroke(Color.white.opacity(isDragging ? 0.22 : 0.0), lineWidth: 0.5)
-                        .frame(height: trackHeight)
+                        .stroke(Color.white.opacity(isDragging ? 0.24 : 0.0), lineWidth: 0.5)
+                        .frame(width: w, height: trackHeight)
                 )
-                .scaleEffect(x: 1.0 + abs(elasticStretch) * 0.025, y: 1.0, anchor: elasticStretch >= 0 ? .leading : .trailing)
+                .scaleEffect(x: 1.0 + abs(elasticStretch) * 0.02, y: 1.0, anchor: elasticStretch >= 0 ? .leading : .trailing)
                 .offset(x: elasticStretch)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .frame(width: w, height: 22, alignment: .center)
                 .contentShape(Rectangle())
+                .coordinateSpace(name: "appleScrubber")
                 .onHover { hovering in
                     withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
                         isHovering = hovering
                     }
                 }
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("appleScrubber"))
                         .onChanged { value in
                             let raw = value.location.x / w
                             let clamped = min(1, max(0, raw))
+                            dragFraction = clamped
 
                             if !isDragging {
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.70)) {
+                                withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
                                     isDragging = true
                                 }
                                 onScrubStateChanged(true)
                                 onHaptic(.alignment)
                             }
 
-                            dragFraction = clamped
-
                             // Signature Apple rubber-band elastic pull at 0% and 100% edges
                             if raw < 0 {
-                                let pull = max(-4.0, raw * 18.0)
-                                elasticStretch = pull
+                                elasticStretch = max(-4.0, raw * 18.0)
                                 if !hitEdgeHaptic {
                                     hitEdgeHaptic = true
                                     onHaptic(.generic)
                                 }
                             } else if raw > 1 {
-                                let pull = min(4.0, (raw - 1.0) * 18.0)
-                                elasticStretch = pull
+                                elasticStretch = min(4.0, (raw - 1.0) * 18.0)
                                 if !hitEdgeHaptic {
                                     hitEdgeHaptic = true
                                     onHaptic(.generic)
@@ -364,7 +358,7 @@ struct AppleMediaScrubber: View {
                             onSeek(targetSeconds)
                             onHaptic(.generic)
 
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.74)) {
                                 isDragging = false
                                 elasticStretch = 0
                             }
@@ -378,14 +372,12 @@ struct AppleMediaScrubber: View {
             Text("-\(formatScrubTime(remaining))")
                 .font(.system(
                     size: isDragging ? 11.2 : 10.5,
-                    weight: isDragging ? .semibold : .medium,
+                    weight: isDragging ? .bold : .medium,
                     design: .rounded
                 ).monospacedDigit())
-                .foregroundColor(Color.white.opacity(isDragging ? 0.95 : 0.45))
-                .frame(minWidth: 34, alignment: .trailing)
-                .animation(.spring(response: 0.22, dampingFraction: 0.74), value: isDragging)
+                .foregroundColor(Color.white.opacity(isDragging ? 0.96 : 0.45))
+                .frame(width: 38, alignment: .trailing)
         }
-        .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDragging)
     }
 
     private func formatScrubTime(_ secs: Double) -> String {
