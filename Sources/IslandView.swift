@@ -233,6 +233,173 @@ struct AppleVolumeCapsuleSlider: View {
     }
 }
 
+/// Authentic Apple Dynamic Island / iOS 18 interactive media scrubber.
+/// - Resting: sleek 5.5pt translucent track with muted timestamps
+/// - Hold & Drag: smoothly swells to a bold 12pt luminous capsule with brighter, bolder timestamps,
+///   elastic edge stretch when pulled past 0% / 100%, and tactile haptic feedback!
+struct AppleMediaScrubber: View {
+    let duration: Double
+    let currentElapsed: Double
+    let isVideo: Bool
+    var onScrubStateChanged: (Bool) -> Void
+    var onSeek: (Double) -> Void
+    var onHaptic: (NSHapticFeedbackManager.FeedbackPattern) -> Void
+
+    @State private var isDragging = false
+    @State private var isHovering = false
+    @State private var dragFraction: CGFloat = 0
+    @State private var elasticStretch: CGFloat = 0
+    @State private var hitEdgeHaptic = false
+
+    private var activeFillColor: Color {
+        if isVideo {
+            return isDragging ? Color(red: 1.0, green: 0.23, blue: 0.19) : Color(red: 1.0, green: 0.27, blue: 0.23)
+        }
+        return isDragging ? .white : Color.white.opacity(isHovering ? 0.94 : 0.86)
+    }
+
+    private var trackHeight: CGFloat {
+        if isDragging { return 12.0 }
+        if isHovering { return 6.8 }
+        return 5.5
+    }
+
+    private var displayedElapsed: Double {
+        if isDragging {
+            return Double(dragFraction) * duration
+        }
+        return min(max(0, currentElapsed), duration)
+    }
+
+    var body: some View {
+        let elapsed = displayedElapsed
+        let remaining = max(0, duration - elapsed)
+        let pct = CGFloat(duration > 0 ? min(1, max(0, elapsed / duration)) : 0)
+
+        HStack(spacing: isDragging ? 10 : 9) {
+            Text(formatScrubTime(elapsed))
+                .font(.system(
+                    size: isDragging ? 11.2 : 10.5,
+                    weight: isDragging ? .semibold : .medium,
+                    design: .rounded
+                ).monospacedDigit())
+                .foregroundColor(Color.white.opacity(isDragging ? 0.95 : 0.45))
+                .frame(minWidth: 30, alignment: .leading)
+                .animation(.spring(response: 0.22, dampingFraction: 0.74), value: isDragging)
+
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let fillW = max(trackHeight, w * pct)
+
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(isDragging ? 0.28 : (isHovering ? 0.23 : 0.18)))
+
+                    Capsule(style: .continuous)
+                        .fill(activeFillColor)
+                        .frame(width: fillW)
+                        .shadow(
+                            color: isDragging ? activeFillColor.opacity(0.35) : .clear,
+                            radius: isDragging ? 6 : 0
+                        )
+                }
+                .frame(height: trackHeight)
+                .clipShape(Capsule(style: .continuous))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .stroke(Color.white.opacity(isDragging ? 0.22 : 0.0), lineWidth: 0.5)
+                        .frame(height: trackHeight)
+                )
+                .scaleEffect(x: 1.0 + abs(elasticStretch) * 0.025, y: 1.0, anchor: elasticStretch >= 0 ? .leading : .trailing)
+                .offset(x: elasticStretch)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
+                        isHovering = hovering
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let raw = value.location.x / w
+                            let clamped = min(1, max(0, raw))
+
+                            if !isDragging {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.70)) {
+                                    isDragging = true
+                                }
+                                onScrubStateChanged(true)
+                                onHaptic(.alignment)
+                            }
+
+                            dragFraction = clamped
+
+                            // Signature Apple rubber-band elastic pull at 0% and 100% edges
+                            if raw < 0 {
+                                let pull = max(-4.0, raw * 18.0)
+                                elasticStretch = pull
+                                if !hitEdgeHaptic {
+                                    hitEdgeHaptic = true
+                                    onHaptic(.generic)
+                                }
+                            } else if raw > 1 {
+                                let pull = min(4.0, (raw - 1.0) * 18.0)
+                                elasticStretch = pull
+                                if !hitEdgeHaptic {
+                                    hitEdgeHaptic = true
+                                    onHaptic(.generic)
+                                }
+                            } else {
+                                if elasticStretch != 0 {
+                                    elasticStretch = 0
+                                }
+                                hitEdgeHaptic = false
+                            }
+                        }
+                        .onEnded { value in
+                            let finalPct = min(1, max(0, value.location.x / w))
+                            let targetSeconds = Double(finalPct) * duration
+                            dragFraction = finalPct
+                            onSeek(targetSeconds)
+                            onHaptic(.generic)
+
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) {
+                                isDragging = false
+                                elasticStretch = 0
+                            }
+                            hitEdgeHaptic = false
+                            onScrubStateChanged(false)
+                        }
+                )
+            }
+            .frame(height: 22)
+
+            Text("-\(formatScrubTime(remaining))")
+                .font(.system(
+                    size: isDragging ? 11.2 : 10.5,
+                    weight: isDragging ? .semibold : .medium,
+                    design: .rounded
+                ).monospacedDigit())
+                .foregroundColor(Color.white.opacity(isDragging ? 0.95 : 0.45))
+                .frame(minWidth: 34, alignment: .trailing)
+                .animation(.spring(response: 0.22, dampingFraction: 0.74), value: isDragging)
+        }
+        .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDragging)
+    }
+
+    private func formatScrubTime(_ secs: Double) -> String {
+        let total = max(0, Int(secs.rounded(.down)))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+}
+
 struct IslandBounceButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -935,28 +1102,22 @@ struct IslandView: View {
                 .transition(.centerHUDBlur)
             } else if vm.media.track.duration > 0 {
                 TimelineView(.periodic(from: .now, by: vm.media.track.isPlaying ? 1.0 : 60.0)) { tl in
-                    let liveElapsed = vm.media.track.currentElapsed(at: tl.date)
-                    HStack(spacing: 9) {
-                        Text(formatTime(liveElapsed))
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
-                            .foregroundColor(.white.opacity(0.45))
-
-                        GeometryReader { geo in
-                            let pct = CGFloat(min(1, max(0, liveElapsed / vm.media.track.duration)))
-                            ZStack(alignment: .leading) {
-                                Capsule(style: .continuous)
-                                    .fill(Color.white.opacity(0.18))
-                                Capsule(style: .continuous)
-                                    .fill(isVideo ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color.white.opacity(0.90))
-                                    .frame(width: max(5, geo.size.width * pct))
-                            }
+                    AppleMediaScrubber(
+                        duration: vm.media.track.duration,
+                        currentElapsed: vm.media.track.currentElapsed(at: tl.date),
+                        isVideo: isVideo,
+                        onScrubStateChanged: { active in
+                            vm.noteUserInteraction()
+                            vm.isScrubbing = active
+                        },
+                        onSeek: { target in
+                            vm.noteUserInteraction()
+                            vm.media.seek(to: target)
+                        },
+                        onHaptic: { pattern in
+                            vm.triggerHaptic(pattern)
                         }
-                        .frame(height: 5)
-
-                        Text("-\(formatTime(max(0, vm.media.track.duration - liveElapsed)))")
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
-                            .foregroundColor(.white.opacity(0.45))
-                    }
+                    )
                 }
             } else {
                 TimelineView(.periodic(from: .now, by: vm.media.track.isPlaying ? 1.0 : 60.0)) { tl in
