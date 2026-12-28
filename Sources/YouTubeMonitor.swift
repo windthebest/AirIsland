@@ -83,6 +83,31 @@ final class YouTubeMonitor {
         }
     }
 
+    /// Seeks the active YouTube `<video>` element to `seconds` (in Chromium or Safari) and updates synthetic time.
+    func seek(to seconds: Double, bundleID: String) {
+        let clamped = max(0, seconds)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.syntheticElapsed = clamped
+            self.lastTickDate = Date()
+            if var prev = self.lastReported {
+                prev.elapsed = clamped
+                self.lastReported = prev
+            }
+            guard let spec = Self.supportedBrowsers.first(where: { $0.bundleID == bundleID }),
+                  !self.deniedBundleIDs.contains(spec.bundleID) else {
+                return
+            }
+            let script = spec.isChromium
+                ? self.chromiumSeekScript(appName: spec.name, seconds: clamped)
+                : self.safariSeekScript(appName: spec.name, seconds: clamped)
+            let (_, denied) = self.runOsaScript(script)
+            if denied {
+                self.deniedBundleIDs.insert(spec.bundleID)
+            }
+        }
+    }
+
     private func scheduleTimer(interval: TimeInterval, initialDelay: TimeInterval? = nil) {
         if timer != nil && abs(currentPollInterval - interval) < 0.05 && initialDelay == nil {
             return
@@ -580,6 +605,48 @@ final class YouTubeMonitor {
                 end if
             end try
             return u & "|||" & nm & "|||?|||-1|||0|||"
+        end tell
+        """
+    }
+
+    private func chromiumSeekScript(appName: String, seconds: Double) -> String {
+        let secStr = String(format: "%.3f", seconds)
+        return """
+        tell application "\(appName)"
+            if (count of windows) is 0 then return ""
+            repeat with w in windows
+                repeat with t in tabs of w
+                    try
+                        set u to URL of t
+                        if u contains "youtube.com/watch" or u contains "youtube.com/shorts/" or u contains "youtube.com/live/" or u contains "music.youtube.com/watch" then
+                            execute t javascript "(function(){var v=document.querySelector('video');if(v){v.currentTime=\(secStr);}})()"
+                            return "ok"
+                        end if
+                    end try
+                end repeat
+            end repeat
+            return ""
+        end tell
+        """
+    }
+
+    private func safariSeekScript(appName: String, seconds: Double) -> String {
+        let secStr = String(format: "%.3f", seconds)
+        return """
+        tell application "\(appName)"
+            if (count of windows) is 0 then return ""
+            repeat with w in windows
+                repeat with t in tabs of w
+                    try
+                        set u to URL of t
+                        if u contains "youtube.com/watch" or u contains "youtube.com/shorts/" or u contains "youtube.com/live/" or u contains "music.youtube.com/watch" then
+                            do JavaScript "(function(){var v=document.querySelector('video');if(v){v.currentTime=\(secStr);}})()" in t
+                            return "ok"
+                        end if
+                    end try
+                end repeat
+            end repeat
+            return ""
         end tell
         """
     }
