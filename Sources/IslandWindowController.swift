@@ -261,6 +261,13 @@ final class IslandWindowController: NSObject {
                 self?.syncMousePassthrough()
             }
             .store(in: &cancellables)
+
+        viewModel.$isScrubbing
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncMousePassthrough()
+            }
+            .store(in: &cancellables)
     }
 
     private func applyPanelGeometry() {
@@ -286,7 +293,7 @@ final class IslandWindowController: NSObject {
         let rects = cachedScreenRects.isEmpty ? visibleIslandRectsOnScreen() : cachedScreenRects
         let inside = rects.contains(where: { $0.contains(mouse) })
         lastPointerInside = inside
-        let shouldCapture = inside || viewModel.isDragTargeted
+        let shouldCapture = inside || viewModel.isDragTargeted || viewModel.isScrubbing
         if panel.ignoresMouseEvents == shouldCapture {
             panel.ignoresMouseEvents = !shouldCapture
         }
@@ -355,7 +362,7 @@ final class IslandWindowController: NSObject {
         let mouse = NSEvent.mouseLocation
 
         // Ultra-fast O(1) reject when pointer is anywhere outside the panel's bounding box
-        if !cachedPanelFrame.contains(mouse) && !lastPointerInside && !viewModel.isDragTargeted {
+        if !cachedPanelFrame.contains(mouse) && !lastPointerInside && !viewModel.isDragTargeted && !viewModel.isScrubbing {
             return
         }
 
@@ -366,7 +373,7 @@ final class IslandWindowController: NSObject {
         // Dynamically toggle WindowServer-level click-through:
         // ONLY capture mouse events while the pointer is actually inside the visible island silhouette
         // (or while a real NSDraggingDestination file drag is targeting the notch).
-        let shouldCapture = inside || viewModel.isDragTargeted
+        let shouldCapture = inside || viewModel.isDragTargeted || viewModel.isScrubbing
         if panel.ignoresMouseEvents == shouldCapture {
             panel.ignoresMouseEvents = !shouldCapture
         }
