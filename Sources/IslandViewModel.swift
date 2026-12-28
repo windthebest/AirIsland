@@ -50,6 +50,7 @@ final class IslandViewModel: ObservableObject {
     @Published var isHovering: Bool = false
     @Published var isPressed: Bool = false
     @Published var isDragTargeted: Bool = false
+    @Published var isScrubbing: Bool = false
     @Published var artworkAccent: Color = ArtworkColorExtractor.defaultAccent
 
     // Elastic jelly feedback when tapping Skip / Play-Pause (iPhone 16 Pro signature feel!)
@@ -166,7 +167,7 @@ final class IslandViewModel: ObservableObject {
             if media.track.isEmpty {
                 return CGSize(width: Self.idleExpandedWidth, height: 136)
             }
-            return CGSize(width: Self.expandedWidth, height: showInlineVolume ? 212 : 184)
+            return CGSize(width: Self.expandedWidth, height: showInlineVolume ? 214 : 190)
         case .timer:
             let extraTimers = max(0, min(2, appleClock.activeTimers.count - 1))
             if extraTimers > 0 {
@@ -419,6 +420,7 @@ final class IslandViewModel: ObservableObject {
     }
 
     func collapse(force: Bool = false) {
+        if isScrubbing { return }
         if !force && Date().timeIntervalSince(lastInteractionDate) < 0.9 { return }
         hoverExpandWork?.cancel()
         hoverCollapseWork?.cancel()
@@ -461,10 +463,10 @@ final class IslandViewModel: ObservableObject {
             }
         } else {
             hoverExpandWork?.cancel()
-            if mode == .expanded && !isPinnedExpanded && !isDragTargeted {
+            if mode == .expanded && !isPinnedExpanded && !isDragTargeted && !isScrubbing {
                 hoverCollapseWork?.cancel()
                 let work = DispatchWorkItem { [weak self] in
-                    guard let self, !self.isHovering, !self.isDragTargeted else { return }
+                    guard let self, !self.isHovering, !self.isDragTargeted, !self.isScrubbing else { return }
                     self.collapse(force: false)
                 }
                 hoverCollapseWork = work
