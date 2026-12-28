@@ -77,19 +77,23 @@ final class MediaMonitor: ObservableObject {
         case youtube
     }
 
-    // MediaRemote dynamic function pointers (universal Play/Pause/Next/Prev)
+    // MediaRemote dynamic function pointers (universal Play/Pause/Next/Prev/Seek)
     private var mrHandle: UnsafeMutableRawPointer?
     private typealias MRSendCommandFunc = @convention(c) (UInt32, CFDictionary?) -> Bool
+    private typealias MRSetElapsedTimeFunc = @convention(c) (Double) -> Void
     private typealias MRGetNowPlayingInfoFunc = @convention(c) (DispatchQueue, @escaping @convention(block) (CFDictionary?) -> Void) -> Void
     private typealias MRRegisterNotifFunc = @convention(c) (DispatchQueue) -> Void
 
     private var sendCommandFn: MRSendCommandFunc?
+    private var setElapsedTimeFn: MRSetElapsedTimeFunc?
     private var getNowPlayingFn: MRGetNowPlayingInfoFunc?
     private var registerNotifFn: MRRegisterNotifFunc?
+    private var playbackPositionOptionKey: String = "kMRMediaRemoteOptionPlaybackPosition"
 
     private let kMRTogglePlayPause: UInt32 = 2
     private let kMRNextTrack: UInt32 = 4
     private let kMRPreviousTrack: UInt32 = 5
+    private let kMRChangePlaybackPosition: UInt32 = 24
 
     private var observers: [NSObjectProtocol] = []
     private let youtubeMonitor = YouTubeMonitor()
@@ -321,6 +325,15 @@ final class MediaMonitor: ObservableObject {
 
         if let sym = dlsym(handle, "MRMediaRemoteSendCommand") {
             sendCommandFn = unsafeBitCast(sym, to: MRSendCommandFunc.self)
+        }
+        if let sym = dlsym(handle, "MRMediaRemoteSetElapsedTime") {
+            setElapsedTimeFn = unsafeBitCast(sym, to: MRSetElapsedTimeFunc.self)
+        }
+        if let sym = dlsym(handle, "kMRMediaRemoteOptionPlaybackPosition") {
+            let cfPtr = sym.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee
+            if let key = cfPtr?.takeUnretainedValue() as String? {
+                playbackPositionOptionKey = key
+            }
         }
         if let sym = dlsym(handle, "MRMediaRemoteGetNowPlayingInfo") {
             getNowPlayingFn = unsafeBitCast(sym, to: MRGetNowPlayingInfoFunc.self)
@@ -740,6 +753,71 @@ final class MediaMonitor: ObservableObject {
             _ = fn(kMRPreviousTrack, nil)
         }
         scheduleSpotifyResyncIfNeeded()
+    }
+
+    /// Seeks the currently playing track/video to `seconds` across Spotify, Apple Music, YouTube, and MediaRemote.
+    func seek(to seconds: Double) {
+        guard track.duration > 0 else { return }
+        let clamped = min(max(0, seconds), track.duration)
+        let now = Date()
+        lastTransportCommandDate = now
+
+        if track.trackID.hasPrefix("yt:") {
+            if var yt = youtubeTrack {
+                yt.elapsed = clamped
+                yt.elapsedTimestamp = now
+                youtubeTrack = yt
+            }
+            track.elapsed = clamped
+            track.elapsedTimestamp = now
+
+            youtubeMonitor.seek(to: clamped, bundleID: track.sourceBundleID)
+            sendMediaRemoteSeek(clamped)
+            return
+        }
+
+        if var app = primaryAppTrack {
+            app.elapsed = clamped
+            app.elapsedTimestamp = now
+            primaryAppTrack = app
+        }
+        track.elapsed = clamped
+        track.elapsedTimestamp = now
+        lastDedicatedAppActivityDate = now
+
+        let bundleID = track.sourceBundleID
+        if bundleID == "com.spotify.client" {
+            sendMediaRemoteSeek(clamped)
+            runPlayerSeekAppleScript(appName: "Spotify", seconds: clamped)
+        } else if bundleID == "com.apple.Music" {
+            sendMediaRemoteSeek(clamped)
+            runPlayerSeekAppleScript(appName: "Music", seconds: clamped)
+        } else {
+            sendMediaRemoteSeek(clamped)
+        }
+    }
+
+    private func sendMediaRemoteSeek(_ seconds: Double) {
+        if let setElapsedTimeFn {
+            setElapsedTimeFn(seconds)
+        }
+        if let sendCommandFn {
+            let opts: NSDictionary = [playbackPositionOptionKey: NSNumber(value: seconds)]
+            _ = sendCommandFn(kMRChangePlaybackPosition, opts as CFDictionary)
+        }
+    }
+
+    private func runPlayerSeekAppleScript(appName: String, seconds: Double) {
+        let secStr = String(format: "%.3f", seconds)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", "tell application \"\(appName)\" to set player position to \(secStr)"]
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
+            try? proc.run()
+            proc.waitUntilExit()
+        }
     }
 
     /// Re-verifies the exact current track from Spotify 0.7s after rapid skips so dropped/out-of-order
