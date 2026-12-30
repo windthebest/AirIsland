@@ -118,9 +118,6 @@ final class IslandWindowController: NSObject {
     private var screenObserver: NSObjectProtocol?
     private var launchAtLoginMenuItem: NSMenuItem?
     private var hoverToOpenMenuItem: NSMenuItem?
-    private var hardwareHUDsMenuItem: NSMenuItem?
-    private var privacyIndicatorsMenuItem: NSMenuItem?
-    private var campoGlowMenuItem: NSMenuItem?
     private var cancellables = Set<AnyCancellable>()
 
     // Cached hit-test geometry so global 60-120Hz mouse moves reject off-island pointers in nanoseconds
@@ -406,8 +403,6 @@ final class IslandWindowController: NSObject {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Preview Charging Pill", action: #selector(menuPreviewCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Preview Audio Output Pill", action: #selector(menuPreviewAudio), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Preview Focus Pill", action: #selector(menuPreviewFocus), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Preview Brightness HUD", action: #selector(menuPreviewBrightness), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Position & Size…", action: #selector(menuOpenPositionSize), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Reset to Default", action: #selector(menuResetToDefault), keyEquivalent: ""))
@@ -416,21 +411,6 @@ final class IslandWindowController: NSObject {
         hoverItem.state = viewModel.hoverToExpand ? .on : .off
         menu.addItem(hoverItem)
         self.hoverToOpenMenuItem = hoverItem
-
-        let hudItem = NSMenuItem(title: "Hardware HUDs (Volume / Brightness / Focus)", action: #selector(menuToggleHardwareHUDs), keyEquivalent: "")
-        hudItem.state = viewModel.showVolumeHUD ? .on : .off
-        menu.addItem(hudItem)
-        self.hardwareHUDsMenuItem = hudItem
-
-        let privItem = NSMenuItem(title: "Camera / Mic & Call Indicators", action: #selector(menuTogglePrivacyIndicators), keyEquivalent: "")
-        privItem.state = viewModel.showPrivacyIndicators ? .on : .off
-        menu.addItem(privItem)
-        self.privacyIndicatorsMenuItem = privItem
-
-        let campoItem = NSMenuItem(title: "Siri & Spotlight Glow", action: #selector(menuToggleCampoGlow), keyEquivalent: "")
-        campoItem.state = viewModel.showCampoGlow ? .on : .off
-        menu.addItem(campoItem)
-        self.campoGlowMenuItem = campoItem
 
         let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(menuToggleLaunchAtLogin), keyEquivalent: "")
         loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
@@ -486,30 +466,6 @@ final class IslandWindowController: NSObject {
     @objc private func menuToggleHoverToOpen() {
         viewModel.hoverToExpand.toggle()
         hoverToOpenMenuItem?.state = viewModel.hoverToExpand ? .on : .off
-    }
-
-    @objc private func menuToggleHardwareHUDs() {
-        viewModel.showVolumeHUD.toggle()
-        hardwareHUDsMenuItem?.state = viewModel.showVolumeHUD ? .on : .off
-    }
-
-    @objc private func menuTogglePrivacyIndicators() {
-        viewModel.showPrivacyIndicators.toggle()
-        privacyIndicatorsMenuItem?.state = viewModel.showPrivacyIndicators ? .on : .off
-        viewModel.reconcileRestingMode()
-    }
-
-    @objc private func menuToggleCampoGlow() {
-        viewModel.showCampoGlow.toggle()
-        campoGlowMenuItem?.state = viewModel.showCampoGlow ? .on : .off
-    }
-
-    @objc private func menuPreviewFocus() {
-        viewModel.presentAlert(.focus(true, "Do Not Disturb"), duration: 2.6)
-    }
-
-    @objc private func menuPreviewBrightness() {
-        viewModel.presentAlert(.brightness(viewModel.hardwareHUD.displayBrightness), duration: 2.0)
     }
 
     @objc private func menuToggleLaunchAtLogin() {
