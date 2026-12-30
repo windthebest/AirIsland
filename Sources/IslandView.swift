@@ -233,6 +233,60 @@ struct AppleVolumeCapsuleSlider: View {
     }
 }
 
+/// Authentic macOS Control Center-style thick capsule Display Brightness slider.
+struct AppleBrightnessCapsuleSlider: View {
+    @Binding var value: Float
+    var onChange: (Float) -> Void
+
+    @State private var isDragging = false
+
+    private var sunIcon: String {
+        value < 0.38 ? "sun.min.fill" : "sun.max.fill"
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let clamped = CGFloat(min(1, max(0, value)))
+
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.14))
+
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.94))
+                    .frame(width: max(geo.size.height, w * clamped))
+
+                Image(systemName: sunIcon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(clamped > 0.14 ? .black.opacity(0.82) : .white.opacity(0.85))
+                    .padding(.leading, 7.5)
+            }
+            .clipShape(Capsule(style: .continuous))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+            )
+            .scaleEffect(y: isDragging ? 1.08 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDragging)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        isDragging = true
+                        let next = Float(min(1, max(0, drag.location.x / w)))
+                        value = next
+                        onChange(next)
+                    }
+                    .onEnded { _ in
+                        isDragging = false
+                    }
+            )
+        }
+        .frame(height: 24)
+    }
+}
+
 /// Authentic Apple Dynamic Island / iOS 18 interactive media scrubber.
 /// - Resting: sleek 5.5pt translucent track with muted timestamps
 /// - Hold & Drag: smoothly swells to a bold 12pt luminous capsule with brighter, bolder timestamps,
@@ -481,24 +535,45 @@ struct IslandView: View {
                             }
                         }
                     )
-                    // Apple CenterHUD 0.5pt Retina Specular KeyLine (0% at top bezel -> crisp rim along bottom; full rim when floating)
+                    // Apple CenterHUD 0.5pt Retina Specular KeyLine (or Siri/Spotlight Campo iridescent rim!)
                     .overlay(
-                        islandShape
-                            .stroke(
-                                vm.isRepositionMode
-                                    ? LinearGradient(colors: [.cyan.opacity(0.85), .cyan.opacity(0.45)], startPoint: .top, endPoint: .bottom)
-                                    : LinearGradient(
-                                        stops: [
-                                            .init(color: Color.white.opacity(vm.isFloatingDetached ? keyLineOpacity * 0.7 : 0.0), location: 0.0),
-                                            .init(color: Color.white.opacity(keyLineOpacity * 0.45), location: 0.28),
-                                            .init(color: Color.white.opacity(keyLineOpacity), location: 1.0)
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    ),
-                                lineWidth: vm.isRepositionMode ? 1.5 : 0.5
-                            )
-                            .allowsHitTesting(false)
+                        Group {
+                            if vm.showCampoGlow && vm.campo.state != .inactive {
+                                islandShape
+                                    .stroke(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(red: 1.0, green: 0.43, blue: 0.78),
+                                                Color(red: 0.66, green: 0.33, blue: 0.97),
+                                                Color(red: 0.22, green: 0.74, blue: 0.97),
+                                                Color(red: 0.20, green: 0.83, blue: 0.60),
+                                                Color(red: 0.98, green: 0.75, blue: 0.14)
+                                            ],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        ),
+                                        lineWidth: 2.0
+                                    )
+                                    .shadow(color: Color(red: 0.66, green: 0.33, blue: 0.97).opacity(0.65), radius: 10)
+                            } else {
+                                islandShape
+                                    .stroke(
+                                        vm.isRepositionMode
+                                            ? LinearGradient(colors: [.cyan.opacity(0.85), .cyan.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+                                            : LinearGradient(
+                                                stops: [
+                                                    .init(color: Color.white.opacity(vm.isFloatingDetached ? keyLineOpacity * 0.7 : 0.0), location: 0.0),
+                                                    .init(color: Color.white.opacity(keyLineOpacity * 0.45), location: 0.28),
+                                                    .init(color: Color.white.opacity(keyLineOpacity), location: 1.0)
+                                                ],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            ),
+                                        lineWidth: vm.isRepositionMode ? 1.5 : 0.5
+                                    )
+                            }
+                        }
+                        .allowsHitTesting(false)
                     )
                     // Dual-layer Apple soft ambient shadow (`GlassShadowOpacity = 0.5`, skipped when idle)
                     .shadow(
@@ -582,7 +657,9 @@ struct IslandView: View {
                 Button("Reset to Default") { vm.resetPositionAndSize() }
                 Divider()
                 Toggle("Auto-Expand on Hover", isOn: $vm.hoverToExpand)
-                Toggle("Volume Indicator", isOn: $vm.showVolumeHUD)
+                Toggle("Hardware HUDs (Volume / Brightness / Focus)", isOn: $vm.showVolumeHUD)
+                Toggle("Camera / Mic & Call Indicators", isOn: $vm.showPrivacyIndicators)
+                Toggle("Siri & Spotlight Glow", isOn: $vm.showCampoGlow)
                 Toggle("Haptic Feedback", isOn: $vm.enableHaptics)
                 Divider()
                 Button("Quit AirIsland") { NSApp.terminate(nil) }
@@ -605,10 +682,18 @@ struct IslandView: View {
 
         return Button {
             switch adjunctKind {
+            case .avCall:
+                vm.expand(kind: .avCall, pin: true)
+            case .media:
+                vm.expand(kind: .media, pin: true)
             case .timer:
                 vm.expand(kind: .timer, pin: true)
             case .stopwatch:
                 vm.expand(kind: .stopwatch, pin: true)
+            case .download:
+                if let url = vm.downloads.activeDownload?.url {
+                    vm.downloads.revealInFinder(url)
+                }
             default:
                 vm.expand(kind: .shelf, pin: true)
             }
@@ -630,6 +715,27 @@ struct IslandView: View {
                     .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
 
                 switch adjunctKind {
+                case .avCall:
+                    HStack(spacing: 3) {
+                        if vm.avPrivacy.isScreenRecording {
+                            Circle().fill(Color(red: 1.0, green: 0.27, blue: 0.23)).frame(width: 8, height: 8)
+                        } else {
+                            if vm.avPrivacy.isCameraActive {
+                                Circle().fill(Color(red: 0.19, green: 0.82, blue: 0.35)).frame(width: 7, height: 7)
+                            }
+                            if vm.avPrivacy.isMicActive {
+                                Circle().fill(vm.avPrivacy.isMicMuted ? Color(red: 1.0, green: 0.27, blue: 0.23) : appleOrange).frame(width: 7, height: 7)
+                            }
+                        }
+                    }
+                case .media:
+                    Image(systemName: "music.note")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(vm.artworkAccent)
+                case .download:
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(Color(red: 0.04, green: 0.52, blue: 1.0))
                 case .timer:
                     if let ct = vm.appleClock.primaryTimer {
                         TimelineView(.periodic(from: .now, by: ct.isRunning ? 0.5 : 60.0)) { tl in
@@ -733,6 +839,32 @@ struct IslandView: View {
                     Image(systemName: "stopwatch.fill")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(running ? appleOrange : appleOrange.opacity(0.58))
+                case .avCall:
+                    HStack(spacing: 5) {
+                        if vm.avPrivacy.isScreenRecording {
+                            Circle()
+                                .fill(Color(red: 1.0, green: 0.27, blue: 0.23))
+                                .frame(width: 8, height: 8)
+                            Image(systemName: "record.circle")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color(red: 1.0, green: 0.27, blue: 0.23))
+                        } else {
+                            if vm.avPrivacy.isCameraActive {
+                                Circle()
+                                    .fill(Color(red: 0.19, green: 0.82, blue: 0.35))
+                                    .frame(width: 7.5, height: 7.5)
+                            }
+                            if vm.avPrivacy.isMicActive {
+                                Image(systemName: vm.avPrivacy.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(vm.avPrivacy.isMicMuted ? Color(red: 1.0, green: 0.27, blue: 0.23) : appleOrange)
+                            }
+                        }
+                    }
+                case .download:
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(Color(red: 0.04, green: 0.52, blue: 1.0))
                 case .shelf:
                     Image(systemName: "tray.full.fill")
                         .font(.system(size: 12.5, weight: .medium))
@@ -773,6 +905,23 @@ struct IslandView: View {
                                 .foregroundColor(sw.isRunning ? appleOrange : appleOrange.opacity(0.60))
                                 .lineLimit(1)
                         }
+                    }
+                case .avCall:
+                    TimelineView(.periodic(from: .now, by: 1.0)) { tl in
+                        let durColor: Color = vm.avPrivacy.isScreenRecording
+                            ? Color(red: 1.0, green: 0.27, blue: 0.23)
+                            : (vm.avPrivacy.isCameraActive ? Color(red: 0.19, green: 0.82, blue: 0.35) : appleOrange)
+                        Text(AVPrivacyMonitor.formatDuration(since: vm.avPrivacy.activeSessionStartDate, at: tl.date))
+                            .font(.system(size: 12.0, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundColor(durColor)
+                            .lineLimit(1)
+                    }
+                case .download:
+                    if let dl = vm.downloads.activeDownload {
+                        Text(dl.formattedSize)
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundColor(Color(red: 0.35, green: 0.72, blue: 1.0))
+                            .lineLimit(1)
                     }
                 case .shelf:
                     Text("\(vm.shelf.items.count)")
@@ -859,6 +1008,146 @@ struct IslandView: View {
                     .frame(width: wingWidth, alignment: .trailing)
                     .padding(.trailing, 18)
 
+            case .accessory(let name, let symbol, let batteryPct):
+                HStack(spacing: 6) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.94))
+                    Text(name)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.90))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(width: wingWidth, alignment: .leading)
+                .padding(.leading, 18)
+
+                Spacer().frame(width: notchGap)
+
+                if let pct = batteryPct {
+                    let ringColor: Color = pct <= 20 ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color(red: 0.19, green: 0.82, blue: 0.35)
+                    HStack(spacing: 5) {
+                        Text("\(pct)%")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundColor(ringColor)
+                        ZStack {
+                            Circle().stroke(ringColor.opacity(0.25), lineWidth: 2.2)
+                            Circle()
+                                .trim(from: 0, to: CGFloat(min(100, max(0, pct))) / 100.0)
+                                .stroke(ringColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 16, height: 16)
+                    }
+                    .frame(width: wingWidth, alignment: .trailing)
+                    .padding(.trailing, 18)
+                } else {
+                    Text("Connected")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color(red: 0.19, green: 0.82, blue: 0.35))
+                        .frame(width: wingWidth, alignment: .trailing)
+                        .padding(.trailing, 18)
+                }
+
+            case .brightness(let level):
+                Image(systemName: level < 0.38 ? "sun.min.fill" : "sun.max.fill")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.94))
+                    .frame(width: wingWidth, alignment: .leading)
+                    .padding(.leading, 18)
+
+                Spacer().frame(width: notchGap)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule(style: .continuous).fill(Color.white.opacity(0.22))
+                        Capsule(style: .continuous)
+                            .fill(Color.white)
+                            .frame(width: max(5, geo.size.width * CGFloat(level)))
+                    }
+                }
+                .frame(width: min(wingWidth - 4, 68), height: 5)
+                .frame(width: wingWidth, alignment: .trailing)
+                .padding(.trailing, 18)
+
+            case .keyboardBrightness(let level):
+                Image(systemName: level < 0.05 ? "light.min" : "light.max")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                    .frame(width: wingWidth, alignment: .leading)
+                    .padding(.leading, 18)
+
+                Spacer().frame(width: notchGap)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule(style: .continuous).fill(Color.white.opacity(0.22))
+                        Capsule(style: .continuous)
+                            .fill(Color.white.opacity(0.92))
+                            .frame(width: max(5, geo.size.width * CGFloat(level)))
+                    }
+                }
+                .frame(width: min(wingWidth - 4, 68), height: 5)
+                .frame(width: wingWidth, alignment: .trailing)
+                .padding(.trailing, 18)
+
+            case .capsLock(let on):
+                Image(systemName: on ? "capslock.fill" : "capslock")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(on ? .white : .white.opacity(0.55))
+                    .frame(width: wingWidth, alignment: .leading)
+                    .padding(.leading, 18)
+
+                Spacer().frame(width: notchGap)
+
+                Text(on ? "Caps Lock" : "Off")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(on ? .white : .white.opacity(0.55))
+                    .frame(width: wingWidth, alignment: .trailing)
+                    .padding(.trailing, 18)
+
+            case .focus(let enabled, let name):
+                let focusPurple = Color(red: 0.56, green: 0.42, blue: 0.96)
+                Image(systemName: enabled ? "moon.fill" : "moon")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(enabled ? focusPurple : .white.opacity(0.55))
+                    .frame(width: wingWidth, alignment: .leading)
+                    .padding(.leading, 18)
+
+                Spacer().frame(width: notchGap)
+
+                Text(enabled ? name : "Focus Off")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(enabled ? focusPurple : .white.opacity(0.60))
+                    .lineLimit(1)
+                    .frame(width: wingWidth, alignment: .trailing)
+                    .padding(.trailing, 18)
+
+            case .downloadDone(let filename, let url):
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(Color(red: 0.19, green: 0.82, blue: 0.35))
+                    Text("Saved")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.white.opacity(0.90))
+                }
+                .frame(width: wingWidth, alignment: .leading)
+                .padding(.leading, 18)
+
+                Spacer().frame(width: notchGap)
+
+                Text(filename)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(Color(red: 0.35, green: 0.72, blue: 1.0))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(width: wingWidth, alignment: .trailing)
+                    .padding(.trailing, 18)
+                    .onTapGesture {
+                        vm.downloads.revealInFinder(url)
+                    }
+
             case .volume(let level, let muted):
                 let icon = muted || level < 0.01 ? "speaker.slash.fill" : (level < 0.35 ? "speaker.wave.1.fill" : (level < 0.7 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"))
                 Image(systemName: icon)
@@ -933,6 +1222,20 @@ struct IslandView: View {
 
             HStack(spacing: 0) {
                 HStack(spacing: 6) {
+                    if vm.hasActiveAVActivity {
+                        let privColor: Color = vm.avPrivacy.isScreenRecording
+                            ? Color(red: 1.0, green: 0.27, blue: 0.23)
+                            : (vm.avPrivacy.isCameraActive ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color(red: 1.0, green: 0.62, blue: 0.04))
+                        subtleHeaderIcon(
+                            vm.avPrivacy.isScreenRecording ? "record.circle" : (vm.avPrivacy.isCameraActive ? "video.fill" : "mic.fill"),
+                            active: vm.expandedKind == .avCall,
+                            accent: privColor
+                        ) {
+                            vm.noteUserInteraction()
+                            vm.triggerHaptic(.generic)
+                            vm.expandedKind = (vm.expandedKind == .avCall) ? .media : .avCall
+                        }
+                    }
                     if vm.hasAnyTimer {
                         subtleHeaderIcon("timer", active: vm.expandedKind == .timer, accent: Color(red: 1.0, green: 0.62, blue: 0.04)) {
                             vm.noteUserInteraction()
@@ -960,9 +1263,29 @@ struct IslandView: View {
 
                 Spacer().frame(width: notchGap)
 
-                Spacer()
-                    .frame(width: wing)
-                    .padding(.trailing, 26)
+                HStack(spacing: 6) {
+                    if vm.hardwareHUD.isFocusActive {
+                        Image(systemName: "moon.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(Color(red: 0.56, green: 0.42, blue: 0.96))
+                            .help(vm.hardwareHUD.activeFocusName)
+                    }
+                    if vm.hasActiveAVActivity {
+                        HStack(spacing: 4) {
+                            if vm.avPrivacy.isCameraActive {
+                                Circle().fill(Color(red: 0.19, green: 0.82, blue: 0.35)).frame(width: 6.5, height: 6.5)
+                            }
+                            if vm.avPrivacy.isMicActive {
+                                Circle().fill(vm.avPrivacy.isMicMuted ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color(red: 1.0, green: 0.62, blue: 0.04)).frame(width: 6.5, height: 6.5)
+                            }
+                            if vm.avPrivacy.isScreenRecording {
+                                Circle().fill(Color(red: 1.0, green: 0.27, blue: 0.23)).frame(width: 6.5, height: 6.5)
+                            }
+                        }
+                    }
+                }
+                .frame(width: wing, alignment: .trailing)
+                .padding(.trailing, 26)
             }
             .frame(height: max(vm.geometry.notchHeight - 2, 30))
 
@@ -982,6 +1305,9 @@ struct IslandView: View {
                         .transition(.centerHUDBlur)
                 case .stopwatch:
                     expandedStopwatchView
+                        .transition(.centerHUDBlur)
+                case .avCall:
+                    expandedAVCallView
                         .transition(.centerHUDBlur)
                 case .shelf:
                     expandedShelfView
@@ -1193,28 +1519,28 @@ struct IslandView: View {
         }
     }
 
-    // MARK: Expanded — Minimal Idle Quick Strip (Only when explicitly clicked while nothing plays)
+    // MARK: Expanded — MacBook Pro ProLED XDR System Control Hub (Idle)
 
     private var expandedIdleHubView: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             HStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.white.opacity(0.09))
                     Image(systemName: vm.audio.outputSymbolName)
-                        .font(.system(size: 17, weight: .medium))
+                        .font(.system(size: 16, weight: .medium))
                         .foregroundColor(.white.opacity(0.92))
                 }
-                .frame(width: 42, height: 42)
+                .frame(width: 38, height: 38)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(vm.audio.outputDeviceName)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    Text("Not Playing")
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundColor(.white.opacity(0.45))
+                    Text(vm.hardwareHUD.isFocusActive ? vm.hardwareHUD.activeFocusName : "Not Playing")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundColor(vm.hardwareHUD.isFocusActive ? Color(red: 0.56, green: 0.42, blue: 0.96) : .white.opacity(0.45))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1224,9 +1550,9 @@ struct IslandView: View {
                     vm.media.togglePlayPause()
                 } label: {
                     Image(systemName: "play.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                         .background(Color.white.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(IslandBounceButtonStyle())
@@ -1240,7 +1566,153 @@ struct IslandView: View {
                 isMuted: vm.audio.isMuted,
                 onChange: { vm.audio.setVolume($0) }
             )
+
+            AppleBrightnessCapsuleSlider(
+                value: Binding(
+                    get: { vm.hardwareHUD.displayBrightness },
+                    set: { vm.hardwareHUD.setDisplayBrightness($0) }
+                ),
+                onChange: { vm.hardwareHUD.setDisplayBrightness($0) }
+            )
+
+            // Quick ProLED XDR Aperture Actions (Spotlight, Siri, Mic Mute, 5m Timer, Drop Shelf)
+            HStack(spacing: 8) {
+                quickHubPill("magnifyingglass", label: "Search", tint: .white) {
+                    vm.collapse(force: true)
+                    CampoMonitor.launchSpotlight()
+                }
+                quickHubPill("sparkles", label: "Siri", tint: Color(red: 0.72, green: 0.48, blue: 1.0)) {
+                    vm.collapse(force: true)
+                    CampoMonitor.launchSiri()
+                }
+                quickHubPill(
+                    vm.avPrivacy.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                    label: vm.avPrivacy.isMicMuted ? "Muted" : "Mic",
+                    tint: vm.avPrivacy.isMicMuted ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color(red: 1.0, green: 0.62, blue: 0.04)
+                ) {
+                    vm.noteUserInteraction()
+                    vm.triggerHaptic(.alignment)
+                    vm.avPrivacy.toggleMicMute()
+                }
+                quickHubPill("timer", label: "5m", tint: Color(red: 1.0, green: 0.62, blue: 0.04)) {
+                    vm.noteUserInteraction()
+                    vm.timer.start(minutes: 5, label: "Timer")
+                    vm.expandedKind = .timer
+                }
+                quickHubPill("tray.and.arrow.down", label: "Shelf", tint: .white.opacity(0.9)) {
+                    vm.noteUserInteraction()
+                    vm.expandedKind = .shelf
+                }
+            }
         }
+    }
+
+    private func quickHubPill(_ symbol: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(tint)
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.86))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5.5)
+            .background(Color.white.opacity(0.09), in: Capsule())
+        }
+        .buttonStyle(IslandBounceButtonStyle())
+    }
+
+    // MARK: Expanded — Active Call, Camera/Mic Privacy & Screen Recording Card
+
+    private var expandedAVCallView: some View {
+        let appleGreen = Color(red: 0.19, green: 0.82, blue: 0.35)
+        let appleOrange = Color(red: 1.0, green: 0.62, blue: 0.04)
+        let appleRed = Color(red: 1.0, green: 0.27, blue: 0.23)
+
+        let titleText: String = {
+            if vm.avPrivacy.isScreenRecording { return "Screen Recording" }
+            if !vm.avPrivacy.activeCallAppName.isEmpty { return vm.avPrivacy.activeCallAppName }
+            if vm.avPrivacy.isCameraActive && vm.avPrivacy.isMicActive { return "Camera & Mic Active" }
+            if vm.avPrivacy.isCameraActive { return "Camera Active" }
+            return "Microphone Active"
+        }()
+
+        let badgeColor: Color = vm.avPrivacy.isScreenRecording ? appleRed : (vm.avPrivacy.isCameraActive ? appleGreen : appleOrange)
+
+        return HStack(spacing: 14) {
+            HStack(spacing: 10) {
+                if vm.avPrivacy.canMuteMic {
+                    Button {
+                        vm.triggerElasticNudge(squish: true)
+                        vm.triggerHaptic(.alignment)
+                        vm.avPrivacy.toggleMicMute()
+                    } label: {
+                        Image(systemName: vm.avPrivacy.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(vm.avPrivacy.isMicMuted ? .white : appleOrange)
+                            .frame(width: 46, height: 46)
+                            .background(vm.avPrivacy.isMicMuted ? appleRed : appleOrange.opacity(0.20), in: Circle())
+                    }
+                    .buttonStyle(IslandBounceButtonStyle())
+                    .help(vm.avPrivacy.isMicMuted ? "Unmute Microphone" : "Mute Microphone")
+                }
+
+                if !vm.avPrivacy.activeCallBundleID.isEmpty {
+                    Button {
+                        vm.noteUserInteraction()
+                        vm.triggerHaptic(.generic)
+                        vm.avPrivacy.openActiveCallApp()
+                    } label: {
+                        Image(systemName: "arrow.up.forward.app.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.92))
+                            .frame(width: 46, height: 46)
+                            .background(Color.white.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(IslandBounceButtonStyle())
+                    .help("Open \(vm.avPrivacy.activeCallAppName)")
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 6) {
+                    if vm.avPrivacy.isCameraActive {
+                        HStack(spacing: 3.5) {
+                            Circle().fill(appleGreen).frame(width: 6, height: 6)
+                            Text("Cam").font(.system(size: 10, weight: .semibold)).foregroundColor(appleGreen)
+                        }
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(appleGreen.opacity(0.16), in: Capsule())
+                    }
+                    if vm.avPrivacy.isMicActive {
+                        let mColor = vm.avPrivacy.isMicMuted ? appleRed : appleOrange
+                        HStack(spacing: 3.5) {
+                            Circle().fill(mColor).frame(width: 6, height: 6)
+                            Text(vm.avPrivacy.isMicMuted ? "Muted" : "Mic").font(.system(size: 10, weight: .semibold)).foregroundColor(mColor)
+                        }
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(mColor.opacity(0.16), in: Capsule())
+                    }
+                }
+
+                Text(titleText)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+
+                TimelineView(.periodic(from: .now, by: 1.0)) { tl in
+                    Text(AVPrivacyMonitor.formatDuration(since: vm.avPrivacy.activeSessionStartDate, at: tl.date))
+                        .font(.system(size: 26, weight: .light, design: .rounded).monospacedDigit())
+                        .foregroundColor(badgeColor)
+                }
+            }
+        }
+        .padding(.top, 6)
     }
 
     // MARK: Expanded — Authentic Apple Clock Dynamic Island Timer

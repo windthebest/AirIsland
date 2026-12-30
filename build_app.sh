@@ -21,6 +21,7 @@ swiftc \
     -framework SwiftUI \
     -framework Combine \
     -framework CoreAudio \
+    -framework CoreMediaIO \
     -framework AudioToolbox \
     -framework IOKit \
     -framework QuartzCore \

@@ -14,6 +14,7 @@ enum ExpandedViewKind: Equatable {
     case media
     case timer
     case stopwatch
+    case avCall
     case shelf
 }
 
@@ -22,6 +23,8 @@ enum CompactActivityKind: Equatable {
     case media
     case timer
     case stopwatch
+    case avCall
+    case download
     case shelf
 }
 
@@ -29,7 +32,13 @@ struct TransientAlert: Equatable {
     enum Kind: Equatable {
         case charging(Int, Bool)
         case audioDevice(String, String)
+        case accessory(String, String, Int?)
         case volume(Float, Bool)
+        case brightness(Float)
+        case keyboardBrightness(Float)
+        case capsLock(Bool)
+        case focus(Bool, String)
+        case downloadDone(String, URL)
         case timerDone(String)
         case info(String, String, Color)
     }
@@ -65,6 +74,12 @@ final class IslandViewModel: ObservableObject {
     @Published var showVolumeHUD: Bool {
         didSet { UserDefaults.standard.set(showVolumeHUD, forKey: "AirIsland.showVolumeHUD") }
     }
+    @Published var showPrivacyIndicators: Bool {
+        didSet { UserDefaults.standard.set(showPrivacyIndicators, forKey: "AirIsland.showPrivacyIndicators") }
+    }
+    @Published var showCampoGlow: Bool {
+        didSet { UserDefaults.standard.set(showCampoGlow, forKey: "AirIsland.showCampoGlow") }
+    }
     @Published var enableHaptics: Bool {
         didSet { UserDefaults.standard.set(enableHaptics, forKey: "AirIsland.enableHaptics") }
     }
@@ -92,6 +107,10 @@ final class IslandViewModel: ObservableObject {
     let audio = AudioMonitor()
     let timer = LiveTimerManager()
     let appleClock = AppleClockMonitor()
+    let avPrivacy = AVPrivacyMonitor()
+    let hardwareHUD = HardwareHUDMonitor()
+    let downloads = DownloadsMonitor()
+    let campo = CampoMonitor()
     let shelf = ShelfManager()
 
     private var cancellables = Set<AnyCancellable>()
@@ -118,11 +137,22 @@ final class IslandViewModel: ObservableObject {
         appleClock.hasActiveStopwatch
     }
 
+    var hasActiveAVActivity: Bool {
+        showPrivacyIndicators && avPrivacy.hasAnyPrivacyActivity
+    }
+
+    var hasActiveDownload: Bool {
+        downloads.activeDownload != nil
+    }
+
     var primaryCompactActivity: CompactActivityKind {
+        if hasActiveAVActivity && (avPrivacy.isScreenRecording || avPrivacy.isInCallOrMeeting) { return .avCall }
         if media.track.isPlaying { return .media }
         if appleClock.primaryTimer?.isFiring() == true { return .timer }
         if appleClock.primaryTimer?.isRunning == true || timer.isRunning { return .timer }
         if appleClock.stopwatch?.isRunning == true { return .stopwatch }
+        if hasActiveDownload { return .download }
+        if hasActiveAVActivity { return .avCall }
         if hasAnyTimer { return .timer }
         if hasActiveStopwatch { return .stopwatch }
         if !shelf.items.isEmpty { return .shelf }
@@ -132,20 +162,38 @@ final class IslandViewModel: ObservableObject {
     /// Secondary live activity shown in the detached circular Mitosis pill beside the island.
     var mitosisAdjunctKind: CompactActivityKind? {
         switch primaryCompactActivity {
+        case .avCall:
+            if media.track.isPlaying { return .media }
+            if hasAnyTimer { return .timer }
+            if hasActiveStopwatch { return .stopwatch }
+            if hasActiveDownload { return .download }
+            if !shelf.items.isEmpty { return .shelf }
+            return nil
         case .media:
+            if hasActiveAVActivity { return .avCall }
             if appleClock.primaryTimer?.isRunning == true || timer.isRunning { return .timer }
             if appleClock.stopwatch?.isRunning == true { return .stopwatch }
+            if hasActiveDownload { return .download }
             if hasAnyTimer { return .timer }
             if hasActiveStopwatch { return .stopwatch }
             if !shelf.items.isEmpty { return .shelf }
             return nil
         case .timer:
+            if hasActiveAVActivity { return .avCall }
             if hasActiveStopwatch { return .stopwatch }
+            if hasActiveDownload { return .download }
             if !shelf.items.isEmpty { return .shelf }
             return nil
         case .stopwatch:
+            if hasActiveAVActivity { return .avCall }
             if hasAnyTimer { return .timer }
+            if hasActiveDownload { return .download }
             if !shelf.items.isEmpty { return .shelf }
+            return nil
+        case .download:
+            if hasActiveAVActivity { return .avCall }
+            if hasAnyTimer { return .timer }
+            if hasActiveStopwatch { return .stopwatch }
             return nil
         default:
             return nil
@@ -165,7 +213,7 @@ final class IslandViewModel: ObservableObject {
         switch expandedKind {
         case .media:
             if media.track.isEmpty {
-                return CGSize(width: Self.idleExpandedWidth, height: 136)
+                return CGSize(width: 392, height: 198)
             }
             return CGSize(width: Self.expandedWidth, height: showInlineVolume ? 214 : 190)
         case .timer:
@@ -177,6 +225,8 @@ final class IslandViewModel: ObservableObject {
         case .stopwatch:
             let hasLaps = !(appleClock.stopwatch?.laps.isEmpty ?? true)
             return CGSize(width: 398, height: hasLaps ? 174 : 138)
+        case .avCall:
+            return CGSize(width: 400, height: 148)
         case .shelf:
             return CGSize(width: 392, height: shelf.items.isEmpty ? 148 : 168)
         }
@@ -197,6 +247,10 @@ final class IslandViewModel: ObservableObject {
             switch primaryCompactActivity {
             case .stopwatch:
                 extra = 146
+            case .avCall:
+                extra = 138
+            case .download:
+                extra = 144
             case .timer:
                 let longTimer = (appleClock.primaryTimer?.remainingTime() ?? Double(timer.remainingSeconds)) >= 3600
                 extra = longTimer ? 146 : 128
@@ -209,7 +263,7 @@ final class IslandViewModel: ObservableObject {
             )
         case .alert:
             return CGSize(
-                width: max(baseW + 166, 352),
+                width: max(baseW + 178, 366),
                 height: max(baseH + 5.5, Self.alertHeight)
             )
         case .expanded:
@@ -226,6 +280,8 @@ final class IslandViewModel: ObservableObject {
         let ud = UserDefaults.standard
         self.hoverToExpand = ud.object(forKey: "AirIsland.hoverToExpand") as? Bool ?? false
         self.showVolumeHUD = ud.object(forKey: "AirIsland.showVolumeHUD") as? Bool ?? true
+        self.showPrivacyIndicators = ud.object(forKey: "AirIsland.showPrivacyIndicators") as? Bool ?? true
+        self.showCampoGlow = ud.object(forKey: "AirIsland.showCampoGlow") as? Bool ?? true
         self.enableHaptics = ud.object(forKey: "AirIsland.enableHaptics") as? Bool ?? true
         self.offsetX = CGFloat(ud.double(forKey: "AirIsland.offsetX"))
         self.offsetY = CGFloat(ud.double(forKey: "AirIsland.offsetY"))
@@ -287,18 +343,69 @@ final class IslandViewModel: ObservableObject {
             self?.reconcileRestingMode()
         }.store(in: &cancellables)
 
+        avPrivacy.objectWillChange.sink { [weak self] _ in
+            guard let self else { return }
+            self.objectWillChange.send()
+            DispatchQueue.main.async {
+                if self.mode == .expanded && self.expandedKind == .avCall && !self.hasActiveAVActivity {
+                    self.expandedKind = self.preferredExpandedKind()
+                }
+                self.reconcileRestingMode()
+            }
+        }.store(in: &cancellables)
+
+        hardwareHUD.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+
+        downloads.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+            DispatchQueue.main.async {
+                self?.reconcileRestingMode()
+            }
+        }.store(in: &cancellables)
+
+        campo.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+
         battery.onPowerStateChange = { [weak self] st in
             self?.presentAlert(.charging(st.percentage, st.isPluggedIn), duration: 2.6)
         }
 
         audio.onOutputDeviceChanged = { [weak self] name in
             guard let self else { return }
-            self.presentAlert(.audioDevice(name, self.audio.outputSymbolName), duration: 2.6)
+            let batt = self.hardwareHUD.lookupBatteryPercent(forDeviceName: name)
+            self.presentAlert(.accessory(name, self.audio.outputSymbolName, batt), duration: 2.8)
         }
 
         audio.onVolumeChanged = { [weak self] level, muted in
             guard let self, self.showVolumeHUD, self.mode != .expanded else { return }
             self.presentAlert(.volume(level, muted), duration: 1.65)
+        }
+
+        hardwareHUD.onBrightnessChanged = { [weak self] level in
+            guard let self, self.showVolumeHUD, self.mode != .expanded else { return }
+            self.presentAlert(.brightness(level), duration: 1.65)
+        }
+
+        hardwareHUD.onKeyboardBrightnessChanged = { [weak self] level in
+            guard let self, self.showVolumeHUD, self.mode != .expanded else { return }
+            self.presentAlert(.keyboardBrightness(level), duration: 1.65)
+        }
+
+        hardwareHUD.onCapsLockChanged = { [weak self] on in
+            guard let self, self.showVolumeHUD, self.mode != .expanded else { return }
+            self.presentAlert(.capsLock(on), duration: 1.35)
+        }
+
+        hardwareHUD.onFocusChanged = { [weak self] enabled, name in
+            guard let self, self.showVolumeHUD else { return }
+            self.presentAlert(.focus(enabled, name), duration: 2.6)
+        }
+
+        downloads.onDownloadCompleted = { [weak self] dl in
+            self?.presentAlert(.downloadDone(dl.displayName, dl.url), duration: 3.4)
         }
 
         timer.onTimerFinished = { [weak self] label in
@@ -392,10 +499,12 @@ final class IslandViewModel: ObservableObject {
 
     private func preferredExpandedKind() -> ExpandedViewKind {
         if isDragTargeted { return .shelf }
+        if hasActiveAVActivity && (avPrivacy.isScreenRecording || avPrivacy.isInCallOrMeeting) { return .avCall }
         if !media.track.isEmpty && media.track.isPlaying { return .media }
         if appleClock.primaryTimer?.isFiring() == true { return .timer }
         if appleClock.primaryTimer?.isRunning == true || timer.isRunning { return .timer }
         if appleClock.stopwatch?.isRunning == true { return .stopwatch }
+        if hasActiveAVActivity { return .avCall }
         if hasAnyTimer { return .timer }
         if hasActiveStopwatch { return .stopwatch }
         return .media
